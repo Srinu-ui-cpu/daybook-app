@@ -30,7 +30,7 @@ npm run dev
 2. Enable the **Google Drive API**.
 3. Create an **OAuth 2.0 Web application** client. Add the deployed site origin (for example, `https://your-site.onrender.com`) to **Authorized JavaScript origins**. Add `http://localhost:5173` for local development.
 4. Configure the scopes `openid`, `userinfo.email`, `userinfo.profile`, `drive.file`, and `drive.appdata` as needed by the consent screen. Add test users while the app is in testing. Google may require verification before broad public access.
-5. The app defaults to the public Web Client ID from p1tasker. To use another client, enter its ID in Daybook Settings or set `VITE_GOOGLE_CLIENT_ID` at build time. The client ID is public; **never put a client secret in this app**.
+5. The app defaults to the public Web Client ID supplied for Daybook. To use another client, enter its ID in Daybook Settings or set `VITE_GOOGLE_CLIENT_ID` at build time. The client ID is public; **never put a client secret in this app**.
 
 Daybook requests a short-lived Google access token in the browser. Reconnect when it expires. The token is not put in the Drive workspace or backup.
 
@@ -38,7 +38,7 @@ Daybook requests a short-lived Google access token in the browser. Reconnect whe
 
 Enter a Gemini, OpenAI, or Groq key in Settings. The key stays in browser session storage and is sent directly to that provider. The app sends retrieved diary, file, and chat excerpts to the selected model. Changing models uses the same local retrieval index. Provider policies apply to content sent to them.
 
-The text index handles plain text, Markdown, CSV, JSON, HTML/XML, text-based PDFs, DOCX, XLSX, and PPTX. Images and scanned PDF pages use browser-based English OCR. Audio can be transcribed when a compatible BYOK provider key is set. Any file can have a user-written description in its preview to make its content available to search and AI. OCR and transcription can make mistakes; some formats, large files, videos, and unsupported languages may need a manual description. The index is stored in the hidden Drive workspace, so it syncs between devices. Very large files and backups may exceed browser memory or API limits. Backup encryption uses PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM with a random salt and nonce. Security depends on a strong, secret passphrase; no software can promise a file is uncrackable.
+The text index handles plain text, Markdown, CSV, JSON, HTML/XML, text-based PDFs, DOCX, XLSX, and PPTX. Images and scanned PDF pages use browser-based English OCR. Audio can be transcribed when a compatible BYOK provider key is set. Any file can have a user-written description in its preview to make its content available to search and AI. OCR and transcription can make mistakes; some formats, large files, videos, and unsupported languages may need a manual description. The index is stored in the hidden Drive workspace, so it syncs between devices. Large attachments use chunked resumable Drive uploads and streaming SHA-256 hashing. Very large backups may still exceed browser memory. Backup encryption uses Argon2id (64 MiB, three passes) and AES-256-GCM with a random salt and nonce; restore also accepts older PBKDF2-based Daybook backups. Security depends on a strong, secret passphrase; no software can promise a file is uncrackable.
 
 Speech recognition accuracy and language availability depend on the browser's recognition service, microphone quality, and spoken language. Review and correct dictated text in the diary; perfect transcription cannot be guaranteed.
 

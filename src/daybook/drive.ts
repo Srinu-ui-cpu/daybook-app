@@ -1,4 +1,5 @@
 import { Account, Attachment, Workspace, cacheWorkspace, emptyWorkspace, loadCached } from './model';
+import { createSHA256 } from 'hash-wasm';
 
 type GoogleTokenResponse = { access_token?: string; expires_in?: number; error?: string };
 
@@ -32,7 +33,7 @@ const SCOPES = [
 export function clientId(): string {
   return localStorage.getItem('daybook:google-client-id')
     || import.meta.env.VITE_GOOGLE_CLIENT_ID
-    || '634475536724-0e7apq2ee7p3udvuktuldtip5g54t2ru.apps.googleusercontent.com';
+    || '616794995226-o8q3jcfitfm9eec43d2inbj0q4q3i1v2.apps.googleusercontent.com';
 }
 
 export function saveClientId(id: string): void {
@@ -159,28 +160,89 @@ export async function saveWorkspace(account: Account, workspace: Workspace): Pro
 }
 
 export async function hashFile(file: Blob): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-  return Array.from(new Uint8Array(digest)).map(byte => byte.toString(16).padStart(2, '0')).join('');
+  const hasher = await createSHA256();
+  hasher.init();
+  const chunkSize = 8 * 1024 * 1024;
+  for (let offset = 0; offset < file.size; offset += chunkSize) {
+    hasher.update(new Uint8Array(await file.slice(offset, offset + chunkSize).arrayBuffer()));
+  }
+  return hasher.digest('hex') as string;
+}
+
+async function uploadLargeFile(account: Account, file: File, metadata: Record<string, unknown>): Promise<string> {
+  const initial = await request(account, `${UPLOAD}?uploadType=resumable&fields=id`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': file.type || 'application/octet-stream',
+      'X-Upload-Content-Length': String(file.size),
+    },
+    body: JSON.stringify(metadata),
+  });
+  const session = initial.headers.get('Location');
+  if (!session) throw new Error('Google Drive did not provide a resumable upload session.');
+  let offset = 0;
+  const chunkSize = 8 * 1024 * 1024;
+  while (offset < file.size) {
+    const end = Math.min(offset + chunkSize, file.size);
+    let response: Response;
+    try {
+      response = await fetch(session, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${account.token}`,
+          'Content-Type': file.type || 'application/octet-stream',
+          'Content-Range': `bytes ${offset}-${end - 1}/${file.size}`,
+        },
+        body: file.slice(offset, end),
+      });
+    } catch {
+      const status = await fetch(session, {
+        method: 'PUT',
+        headers: { Authorization: `Bearer ${account.token}`, 'Content-Range': `bytes */${file.size}` },
+      });
+      if (status.ok) return (await status.json()).id;
+      if (status.status !== 308) throw new Error(`Google Drive upload interrupted (${status.status}).`);
+      const range = status.headers.get('Range')?.match(/-(\d+)$/);
+      offset = range ? Number(range[1]) + 1 : 0;
+      continue;
+    }
+    if (response.status === 308) {
+      const range = response.headers.get('Range')?.match(/-(\d+)$/);
+      offset = range ? Number(range[1]) + 1 : end;
+      continue;
+    }
+    if (!response.ok) throw new Error(`Google Drive upload failed (${response.status}): ${(await response.text()).slice(0, 180)}`);
+    return (await response.json()).id;
+  }
+  throw new Error('Google Drive upload ended before the file was confirmed.');
 }
 
 export async function uploadFile(account: Account, file: File, hash: string): Promise<Attachment> {
-  const { body, contentType } = multipart({
+  const metadata = {
     name: `daybook-file-${hash}`,
     parents: ['appDataFolder'],
     mimeType: file.type || 'application/octet-stream',
-  }, file);
-  const response = await request(account, `${UPLOAD}?uploadType=multipart&fields=id`, {
-    method: 'POST',
-    headers: { 'Content-Type': contentType },
-    body,
-  });
+  };
+  let driveId: string;
+  if (file.size > 5_000_000) {
+    driveId = await uploadLargeFile(account, file, metadata);
+  } else {
+    const { body, contentType } = multipart(metadata, file);
+    const response = await request(account, `${UPLOAD}?uploadType=multipart&fields=id`, {
+      method: 'POST',
+      headers: { 'Content-Type': contentType },
+      body,
+    });
+    driveId = (await response.json()).id;
+  }
   return {
     id: crypto.randomUUID(),
     hash,
     name: file.name,
     mime: file.type || 'application/octet-stream',
     size: file.size,
-    driveId: (await response.json()).id,
+    driveId,
     extractedText: file.type.startsWith('text/') ? await file.text() : undefined,
   };
 }

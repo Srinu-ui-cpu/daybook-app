@@ -1,11 +1,13 @@
 import JSZip from 'jszip';
+import { argon2id } from 'hash-wasm';
 import { Account, Workspace } from './model';
 import { downloadFile, hashFile, saveBlob, uploadFile } from './drive';
 
-const MAGIC = 'DAYBOOK1';
+const MAGIC = 'DAYBOOK2';
+const OLD_MAGIC = 'DAYBOOK1';
 const ITERATIONS = 600_000;
 
-async function derive(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+async function deriveLegacy(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
   const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(passphrase), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
     { name: 'PBKDF2', hash: 'SHA-256', salt: salt as BufferSource, iterations: ITERATIONS },
@@ -14,6 +16,19 @@ async function derive(passphrase: string, salt: Uint8Array): Promise<CryptoKey> 
     false,
     ['encrypt', 'decrypt'],
   );
+}
+
+async function derive(passphrase: string, salt: Uint8Array): Promise<CryptoKey> {
+  const bytes = await argon2id({
+    password: passphrase,
+    salt,
+    parallelism: 1,
+    iterations: 3,
+    memorySize: 64 * 1024,
+    hashLength: 32,
+    outputType: 'binary',
+  }) as Uint8Array;
+  return crypto.subtle.importKey('raw', bytes as BufferSource, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
 }
 
 export async function exportBackup(account: Account, workspace: Workspace, passphrase: string): Promise<void> {
@@ -50,10 +65,11 @@ export async function restoreBackup(
   current: Workspace,
 ): Promise<Workspace> {
   const bytes = new Uint8Array(await file.arrayBuffer());
-  if (new TextDecoder().decode(bytes.slice(0, 8)) !== MAGIC) throw new Error('This is not a Daybook backup.');
+  const version = new TextDecoder().decode(bytes.slice(0, 8));
+  if (version !== MAGIC && version !== OLD_MAGIC) throw new Error('This is not a Daybook backup.');
   const salt = bytes.slice(8, 24);
   const nonce = bytes.slice(24, 36);
-  const key = await derive(passphrase, salt);
+  const key = version === MAGIC ? await derive(passphrase, salt) : await deriveLegacy(passphrase, salt);
   let plaintext: ArrayBuffer;
   try {
     plaintext = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, key, bytes.slice(36));
