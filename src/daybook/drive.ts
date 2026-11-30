@@ -2,6 +2,7 @@ import { Account, Attachment, Workspace, cacheWorkspace, emptyWorkspace, loadCac
 import { createSHA256 } from 'hash-wasm';
 
 type GoogleTokenResponse = { access_token?: string; expires_in?: number; scope?: string; error?: string; error_description?: string };
+type GoogleCodeResponse = { code?: string; scope?: string; error?: string; error_description?: string };
 
 declare global {
   interface Window {
@@ -16,6 +17,15 @@ declare global {
             error_callback?: (error: { type?: string }) => void;
             login_hint?: string;
           }): { requestAccessToken(options?: { prompt?: string; login_hint?: string }): void };
+          initCodeClient(config: {
+            client_id: string;
+            scope: string;
+            ux_mode: 'popup';
+            login_hint?: string;
+            select_account?: boolean;
+            callback: (response: GoogleCodeResponse) => void;
+            error_callback?: (error: { type?: string }) => void;
+          }): { requestCode(): void };
         };
       };
     };
@@ -30,6 +40,59 @@ const SCOPES = [
   'https://www.googleapis.com/auth/drive.file',
   'https://www.googleapis.com/auth/drive.appdata',
 ].join(' ');
+const serverTokens = new Map<string, { token: string; expiresAt: number }>();
+
+export async function serverAuthStatus(): Promise<{ configured: boolean; clientId: string }> {
+  try {
+    const response = await fetch('/api/auth?status=1', { cache: 'no-store' });
+    if (!response.ok) return { configured: false, clientId: '' };
+    return response.json();
+  } catch { return { configured: false, clientId: '' }; }
+}
+
+export async function refreshServerAccount(id?: string): Promise<Account | null> {
+  const url = id ? `/api/auth?accountId=${encodeURIComponent(id)}` : '/api/auth';
+  const response = await fetch(url, { cache: 'no-store', credentials: 'same-origin' });
+  if (response.status === 401) return null;
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Could not renew Google Drive access.');
+  const account = data.account as Account;
+  serverTokens.set(account.id, { token: account.token, expiresAt: account.expiresAt });
+  return account;
+}
+
+export async function connectGoogleCode(hint?: string): Promise<Account> {
+  if (!window.google?.accounts?.oauth2) throw new Error('Google sign-in is still loading. Try again.');
+  const code = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Google sign-in timed out. Allow popups and try again.')), 60_000);
+    const client = window.google!.accounts.oauth2.initCodeClient({
+      client_id: clientId(),
+      scope: SCOPES,
+      ux_mode: 'popup',
+      login_hint: hint,
+      select_account: !hint,
+      callback: response => {
+        clearTimeout(timer);
+        if (response.code) resolve(response.code);
+        else reject(new Error(response.error_description || response.error || 'Google did not authorize Drive access.'));
+      },
+      error_callback: error => { clearTimeout(timer); reject(new Error(`Google sign-in: ${error.type || 'popup failed'}.`)); },
+    });
+    try { client.requestCode(); }
+    catch (error) { clearTimeout(timer); reject(error); }
+  });
+  const response = await fetch('/api/auth', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XmlHttpRequest' },
+    body: JSON.stringify({ code }),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || 'Google Drive sign-in failed.');
+  const account = data.account as Account;
+  serverTokens.set(account.id, { token: account.token, expiresAt: account.expiresAt });
+  return account;
+}
 
 export function clientId(): string {
   // The previous storage key may contain a client ID from before Daybook's
@@ -84,11 +147,27 @@ export async function connectGoogle(hint?: string): Promise<Account> {
   };
 }
 
-async function request(account: Account, url: string, options: RequestInit = {}): Promise<Response> {
+async function accessToken(account: Account): Promise<string> {
+  if (account.serverManaged) {
+    const cached = serverTokens.get(account.id);
+    if (cached && cached.expiresAt - Date.now() > 2 * 60_000) return cached.token;
+    const refreshed = await refreshServerAccount(account.id);
+    if (!refreshed) throw new Error(`Reconnect ${account.email} to access Drive.`);
+    return refreshed.token;
+  }
   if (account.expiresAt <= Date.now()) throw new Error(`Reconnect ${account.email} to access Drive.`);
+  return account.token;
+}
+
+async function request(account: Account, url: string, options: RequestInit = {}): Promise<Response> {
   const headers = new Headers(options.headers);
-  headers.set('Authorization', `Bearer ${account.token}`);
-  const response = await fetch(url, { ...options, headers });
+  headers.set('Authorization', `Bearer ${await accessToken(account)}`);
+  let response = await fetch(url, { ...options, headers });
+  if (response.status === 401 && account.serverManaged) {
+    serverTokens.delete(account.id);
+    headers.set('Authorization', `Bearer ${await accessToken(account)}`);
+    response = await fetch(url, { ...options, headers });
+  }
   if (!response.ok) {
     const error = await response.text();
     throw new Error(`Google Drive ${response.status}: ${error.slice(0, 240)}`);
@@ -197,7 +276,7 @@ async function uploadLargeFile(account: Account, file: File, metadata: Record<st
       response = await fetch(session, {
         method: 'PUT',
         headers: {
-          Authorization: `Bearer ${account.token}`,
+          Authorization: `Bearer ${await accessToken(account)}`,
           'Content-Type': file.type || 'application/octet-stream',
           'Content-Range': `bytes ${offset}-${end - 1}/${file.size}`,
         },
@@ -206,7 +285,7 @@ async function uploadLargeFile(account: Account, file: File, metadata: Record<st
     } catch {
       const status = await fetch(session, {
         method: 'PUT',
-        headers: { Authorization: `Bearer ${account.token}`, 'Content-Range': `bytes */${file.size}` },
+        headers: { Authorization: `Bearer ${await accessToken(account)}`, 'Content-Range': `bytes */${file.size}` },
       });
       if (status.ok) return (await status.json()).id;
       if (status.status !== 308) throw new Error(`Google Drive upload interrupted (${status.status}).`);

@@ -47,6 +47,7 @@ export type Account = {
   picture?: string;
   token: string;
   expiresAt: number;
+  serverManaged?: boolean;
   manifestId?: string;
   folderId?: string;
 };

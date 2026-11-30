@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test:drive": "node scripts/verify-drive.mjs"
+    "test:drive": "node scripts/verify-drive.mjs",
+    "test:auth": "node scripts/verify-auth.mjs"
   },
   "dependencies": {
     "date-fns": "^3.6.0",

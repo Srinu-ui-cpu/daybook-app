@@ -22,7 +22,7 @@ npm ci
 npm run dev
 ```
 
-`npm run build` runs TypeScript and creates `dist`. `npm run test:drive` checks the upload and workspace storage contract with a fake Drive API.
+`npm run build` runs TypeScript and creates `dist`. `npm run test:drive` checks the upload and workspace storage contract with a fake Drive API. `npm run test:auth` checks the server OAuth exchange, encrypted cookie, refresh, and origin protections with a fake Google API.
 
 ## Google Cloud setup
 
@@ -34,7 +34,11 @@ npm run dev
 
 Daybook requests the profile and both Drive permissions during **Continue with Google & Drive**. It verifies that both Drive permissions were granted before opening a workspace. Google remembers approved scopes for this Client ID. Daybook remembers the last account on this device and offers a one-click reconnect with an account hint.
 
-Google Identity Services' browser token flow does not provide automatic background refresh. Access tokens expire, and Google requires a new user-driven token request. Daybook warns shortly before expiry and offers **Renew Drive access**; ordinary reconnects generally do not ask for the same permissions again. Unsynced diary edits are cached on this device and merged into Drive after reconnect. The access token itself is never stored in the Drive workspace, backup, or browser storage. A server-side authorization-code flow with a securely stored refresh token would be required for unattended refresh while the user is away.
+Google Identity Services' browser token flow does not provide automatic background refresh. Access tokens expire, and Google requires a new user-driven token request. Daybook warns shortly before expiry and offers **Renew Drive access**; ordinary reconnects generally do not ask for the same permissions again. Unsynced diary edits are cached on this device and merged into Drive after reconnect. The access token itself is never stored in the Drive workspace, backup, or browser storage.
+
+Daybook also includes an optional Vercel authorization-code endpoint at `/api/auth`. Once `GOOGLE_CLIENT_SECRET` and `DAYBOOK_SESSION_KEY` are configured for the production deployment, new connections use Google's code flow. The server exchanges the code for an access and refresh token, encrypts the refresh token in a Secure, HttpOnly, SameSite cookie, and renews access in the background. A separate encrypted cookie is kept per connected Google account. The browser only receives short-lived access tokens. Existing browser-token sessions need one new Google connection to move to this mode. The endpoint remains disabled until both secrets are present. Google can still revoke or expire refresh tokens, so permanent access cannot be guaranteed.
+
+`DAYBOOK_SESSION_KEY` must be 32 random bytes encoded as base64url. Generate and store it as a sensitive Vercel production environment variable; never commit or share its value. Add the existing OAuth Web Client's secret as `GOOGLE_CLIENT_SECRET`, also sensitive and production-only. The popup code flow uses the existing authorized JavaScript origin `https://daybook-app-s-bb1a.vercel.app`; it does not require a new redirect URI. Redeploy after setting both variables. Never put either secret in `VITE_*` or browser storage.
 
 If Google reports `Error 400: origin_mismatch`, check that the exact browser origin and the Client ID shown in Settings belong to the same OAuth client. Older Daybook releases stored a different Client ID locally; this release ignores that old setting.
 
