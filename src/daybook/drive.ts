@@ -1,7 +1,7 @@
 import { Account, Attachment, Workspace, cacheWorkspace, emptyWorkspace, loadCached } from './model';
 import { createSHA256 } from 'hash-wasm';
 
-type GoogleTokenResponse = { access_token?: string; expires_in?: number; error?: string };
+type GoogleTokenResponse = { access_token?: string; expires_in?: number; error?: string; error_description?: string };
 
 declare global {
   interface Window {
@@ -13,8 +13,8 @@ declare global {
             scope: string;
             callback: (response: GoogleTokenResponse) => void;
             error_callback?: (error: { type?: string }) => void;
-            hint?: string;
-          }): { requestAccessToken(options?: { prompt?: string; hint?: string }): void };
+            login_hint?: string;
+          }): { requestAccessToken(options?: { prompt?: string; login_hint?: string }): void };
         };
       };
     };
@@ -49,18 +49,18 @@ export async function connectGoogle(hint?: string): Promise<Account> {
     const client = window.google!.accounts.oauth2.initTokenClient({
       client_id: id,
       scope: SCOPES,
-      hint,
+      login_hint: hint,
       callback: value => { clearTimeout(timer); resolve(value); },
       error_callback: error => { clearTimeout(timer); reject(new Error(`Google sign-in: ${error.type || 'popup failed'}. Allow popups and try again.`)); },
     });
     try {
-      client.requestAccessToken({ prompt: 'consent', hint });
+      client.requestAccessToken({ prompt: hint ? '' : 'select_account', login_hint: hint });
     } catch (error) {
       clearTimeout(timer);
       reject(error);
     }
   });
-  if (!response.access_token) throw new Error(response.error || 'Google did not grant Drive access.');
+  if (!response.access_token) throw new Error(response.error_description || response.error || 'Google did not grant Drive access.');
   const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
     headers: { Authorization: `Bearer ${response.access_token}` },
   });
