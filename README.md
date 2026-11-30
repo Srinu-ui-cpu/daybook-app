@@ -6,7 +6,7 @@ Daybook is a daily notes workspace with a calendar, linked notes, file attachmen
 
 - Daily diary, calendar navigation, standalone notes, `[[title]]` links and backlinks
 - Global search over note bodies, attachment names and extracted text, and previous chats
-- Attachment cards with an in-app preview and a direct download button
+- Small attachment cards with image thumbnails, an in-app preview, and a direct download button
 - SHA-256 file deduplication: attaching the same bytes again reuses the existing Drive file
 - One retrieval layer for Gemini, OpenAI, and Groq BYOK chat, with links to retrieved sources and AI actions inside the diary
 - Google sign-in and Drive access; account switching keeps each account's workspace separate
@@ -22,7 +22,7 @@ npm ci
 npm run dev
 ```
 
-`npm run build` runs TypeScript and creates `dist`.
+`npm run build` runs TypeScript and creates `dist`. `npm run test:drive` checks the upload and workspace storage contract with a fake Drive API.
 
 ## Google Cloud setup
 

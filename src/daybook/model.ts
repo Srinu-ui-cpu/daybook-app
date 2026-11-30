@@ -7,6 +7,7 @@ export type Attachment = {
   driveId: string;
   extractedText?: string;
   description?: string;
+  thumbnail?: string;
 };
 
 export type Note = {

@@ -36,6 +36,19 @@ function dateTitle(date: string): string {
   return format(parseISO(date), 'EEEE, MMMM d, yyyy');
 }
 
+async function imageThumbnail(file: File): Promise<string | undefined> {
+  if (!file.type.startsWith('image/')) return undefined;
+  const image = await createImageBitmap(file);
+  try {
+    const scale = Math.min(96 / image.width, 96 / image.height, 1);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    canvas.getContext('2d')?.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.7);
+  } finally { image.close(); }
+}
+
 export default function DaybookApp() {
   const [account, setAccount] = useState<Account | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>(emptyWorkspace);
@@ -216,6 +229,7 @@ export default function DaybookApp() {
           ? { ...found, id: crypto.randomUUID(), name: file.name }
           : await uploadFile(account, file, hash);
         if (!found) {
+          attachment.thumbnail = await imageThumbnail(file).catch(() => undefined);
           try {
             setStatus(`Indexing ${file.name}…`);
             attachment.extractedText = await extractText(file, provider);
@@ -487,7 +501,7 @@ export default function DaybookApp() {
               {diaryAIResponse && <div className="diary-ai-result"><strong>AI response</strong><p>{diaryAIResponse}</p><button className="quiet" onClick={() => updateNote({ body: `${activeNote?.body || ''}\n\n${diaryAIResponse}` })}>Add to note</button></div>}
               {voiceDraft && <div className="voice-review"><strong>Live transcript</strong><p>Final phrases enter your diary automatically. Correct any words in the editor.</p><textarea value={voiceDraft} onChange={event => setVoiceDraft(event.target.value)} /><button className="primary" onClick={applyVoice}>Insert remaining words</button><button className="quiet" onClick={() => setVoiceDraft('')}>Discard</button></div>}
               <div className="attachments">
-                {activeNote?.attachments.map(file => <button key={file.id} className="attachment" onClick={() => openPreview(file)}>▧ <span>{file.name}<small>{(file.size / 1024).toFixed(0)} KB</small></span></button>)}
+                {activeNote?.attachments.map(file => <button key={file.id} className="attachment" onClick={() => openPreview(file)}>{file.thumbnail ? <img src={file.thumbnail} alt="" /> : <b aria-hidden="true">▧</b>}<span>{file.name}<small>{(file.size / 1024).toFixed(0)} KB</small></span></button>)}
               </div>
               <div className="links"><h3>Links and backlinks</h3>
                 <p>Type [[Note title]] in your diary to connect notes.</p>

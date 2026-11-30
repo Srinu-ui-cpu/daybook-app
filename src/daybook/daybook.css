@@ -57,6 +57,8 @@ button { cursor: pointer; }
 .daybook select, .settings-grid input, .search-input, .chat-main form textarea, .voice-review textarea { border: 1px solid #d8e0d7; background: #fff; border-radius: 8px; padding: 10px 12px; color: #263b2f; outline-color: #4e8a6c; }
 .attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 0 16px; }
 .attachment { display: flex; align-items: center; gap: 8px; max-width: 230px; background: #edf4ec; border: 1px solid #d7e5d6; border-radius: 8px; padding: 10px; color: #315640; text-align: left; overflow: hidden; }
+.attachment img { width: 42px; height: 42px; flex: 0 0 42px; border-radius: 5px; object-fit: cover; }
+.attachment b { font-size: 23px; font-weight: 400; }
 .attachment span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .attachment small { display: block; color: #7b8a7c; font-size: 10px; }
 .links { border-top: 1px solid #edf0e9; padding-top: 18px; }
