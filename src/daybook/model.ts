@@ -98,7 +98,17 @@ export function searchWorkspace(workspace: Workspace, input: string) {
       date: note.date,
       excerpt: textOf(note).slice(0, 180),
       content: textOf(note),
+      attachment: undefined as Attachment | undefined,
     })),
+    ...workspace.notes.flatMap(note => note.attachments.map(attachment => ({
+      id: `${note.id}:${attachment.id}`,
+      kind: 'file' as const,
+      label: attachment.name,
+      date: note.date,
+      excerpt: attachment.extractedText?.slice(0, 180) || `Attached to ${note.title}`,
+      content: `${attachment.name}\n${attachment.extractedText || ''}`,
+      attachment,
+    }))),
     ...workspace.chats.map(chat => ({
       id: chat.id,
       kind: 'chat' as const,
@@ -106,6 +116,7 @@ export function searchWorkspace(workspace: Workspace, input: string) {
       date: undefined,
       excerpt: chat.messages.map(message => message.content).join(' ').slice(0, 180),
       content: chat.messages.map(message => message.content).join(' '),
+      attachment: undefined as Attachment | undefined,
     })),
   ].filter(item => item.content.toLocaleLowerCase().includes(query))
     .sort((a, b) => a.content.toLocaleLowerCase().indexOf(query) - b.content.toLocaleLowerCase().indexOf(query));
