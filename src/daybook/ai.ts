@@ -37,9 +37,9 @@ async function transcribeAudio(file: File, settings: ProviderSettings): Promise<
   if (!settings.key.trim()) return '';
   if (settings.provider === 'gemini') {
     if (file.size > 15_000_000) throw new Error('Gemini inline audio is limited to about 15 MB here. Add a manual transcript in the file preview.');
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent?key=${encodeURIComponent(settings.key)}`, {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.key },
       body: JSON.stringify({ contents: [{ parts: [
         { text: 'Transcribe all speech in this recording in its original language. Return the transcript only.' },
         { inline_data: { mime_type: file.type || 'audio/mpeg', data: await base64File(file) } },
@@ -167,9 +167,9 @@ export async function askLibrary(
   const prompt = `LIBRARY:\n${context || '(No relevant indexed excerpts)'}\n\nCONVERSATION:\n${history}\nuser: ${question}`;
   let answer: string;
   if (settings.provider === 'gemini') {
-    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent?key=${encodeURIComponent(settings.key)}`, {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': settings.key },
       body: JSON.stringify({ systemInstruction: { parts: [{ text: instructions }] }, contents: [{ parts: [{ text: prompt }] }] }),
     });
     const result = await response.json();
