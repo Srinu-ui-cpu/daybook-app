@@ -77,7 +77,12 @@ export function loadCached(accountId: string): Workspace {
 }
 
 export function cacheWorkspace(accountId: string, workspace: Workspace): void {
-  localStorage.setItem(cacheKey(accountId), JSON.stringify(workspace));
+  try {
+    localStorage.setItem(cacheKey(accountId), JSON.stringify(workspace));
+  } catch {
+    // Device cache is optional; Google Drive remains the source of truth.
+    try { localStorage.removeItem(cacheKey(accountId)); } catch { /* storage may be disabled */ }
+  }
 }
 
 export function textOf(note: Note): string {

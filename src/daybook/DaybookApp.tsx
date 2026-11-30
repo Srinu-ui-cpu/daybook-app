@@ -178,10 +178,15 @@ export default function DaybookApp() {
     };
     const updatedAt = new Date().toISOString();
     const updated = { ...note, ...changes, updatedAt };
+    const renamed = typeof changes.title === 'string' && changes.title.trim() && changes.title !== note.title;
+    const mapNote = (item: Note) => {
+      const current = item.id === note.id ? updated : item;
+      return renamed ? { ...current, body: current.body.replaceAll(`[[${note.title}]]`, `[[${changes.title}]]`) } : current;
+    };
     commit({
       ...workspace,
       notes: workspace.notes.some(item => item.id === note.id)
-        ? workspace.notes.map(item => item.id === note.id ? updated : item)
+        ? workspace.notes.map(mapNote)
         : [updated, ...workspace.notes],
       updatedAt,
     });
@@ -355,7 +360,8 @@ export default function DaybookApp() {
         messages: [...pending.messages, { id: crypto.randomUUID(), role: 'assistant' as const, content: reply.answer, sources: reply.sources }],
         updatedAt: new Date().toISOString(),
       };
-      commit({ ...intermediate, chats: [finished, ...intermediate.chats.filter(item => item.id !== chat.id)] });
+      const current = workspaceRef.current;
+      commit({ ...current, chats: [finished, ...current.chats.filter(item => item.id !== chat.id)], updatedAt: finished.updatedAt });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'AI request failed.');
     }
