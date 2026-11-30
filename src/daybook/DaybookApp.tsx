@@ -355,7 +355,7 @@ export default function DaybookApp() {
       </aside>
       <main className="content">
         {error && <div className="alert" role="alert">{error}<button onClick={() => setError('')}>Close</button></div>}
-        {!account && <section className="welcome">
+        {!account && page !== 'settings' && <section className="welcome">
           <p className="eyebrow">Your own daily workspace</p>
           <h1>A place for every day.</h1>
           <p>Write, find, and connect your notes, files, and conversations.</p>
