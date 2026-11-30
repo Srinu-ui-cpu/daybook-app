@@ -1,0 +1,450 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { addMonths, eachDayOfInterval, endOfMonth, endOfWeek, format, parseISO, startOfMonth, startOfWeek, subMonths } from 'date-fns';
+import { Account, Attachment, Chat, Note, Workspace, cacheWorkspace, emptyWorkspace, searchWorkspace, todayKey } from './model';
+import { clientId, connectGoogle, downloadFile, ensureFolder, hashFile, loadWorkspace, saveBlob, saveClientId, saveWorkspace, uploadFile } from './drive';
+import { askLibrary, backlinks, extractText, loadProvider, noteLinks, Provider, ProviderSettings, saveProvider } from './ai';
+import { exportBackup, restoreBackup } from './backup';
+import './daybook.css';
+
+type Page = 'today' | 'diary' | 'chat' | 'search' | 'settings';
+
+const accountListKey = 'daybook:accounts';
+const modelDefaults: Record<Provider, string> = {
+  gemini: 'gemini-2.5-flash',
+  openai: 'gpt-4o-mini',
+  groq: 'llama-3.3-70b-versatile',
+};
+
+function knownAccounts(): { id: string; email: string; name: string }[] {
+  try {
+    return JSON.parse(localStorage.getItem(accountListKey) || '[]');
+  } catch {
+    return [];
+  }
+}
+
+function notifyAccount(account: Account) {
+  const accounts = knownAccounts().filter(item => item.id !== account.id);
+  localStorage.setItem(accountListKey, JSON.stringify([...accounts, {
+    id: account.id,
+    email: account.email,
+    name: account.name,
+  }]));
+}
+
+function dateTitle(date: string): string {
+  return format(parseISO(date), 'EEEE, MMMM d, yyyy');
+}
+
+export default function DaybookApp() {
+  const [account, setAccount] = useState<Account | null>(null);
+  const [workspace, setWorkspace] = useState<Workspace>(emptyWorkspace);
+  const [page, setPage] = useState<Page>('today');
+  const [date, setDate] = useState(todayKey);
+  const [month, setMonth] = useState(() => startOfMonth(new Date()));
+  const [noteId, setNoteId] = useState<string | null>(null);
+  const [chatId, setChatId] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const [status, setStatus] = useState('Connect Google Drive');
+  const [error, setError] = useState('');
+  const [provider, setProvider] = useState<ProviderSettings>(loadProvider);
+  const [preview, setPreview] = useState<{ file: Attachment; url: string } | null>(null);
+  const [passphrase, setPassphrase] = useState('');
+  const [restoreFile, setRestoreFile] = useState<File | null>(null);
+  const [language, setLanguage] = useState('en-IN');
+  const [listening, setListening] = useState(false);
+  const [voiceDraft, setVoiceDraft] = useState('');
+  const [linkTitle, setLinkTitle] = useState('');
+  const recognition = useRef<{ stop(): void } | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  const selectedNote = workspace.notes.find(item => item.id === noteId);
+  const datedNote = workspace.notes.find(item => item.date === date);
+  const activeNote = selectedNote || datedNote;
+  const activeChat = workspace.chats.find(item => item.id === chatId) || workspace.chats[0];
+  const results = useMemo(() => searchWorkspace(workspace, query), [workspace, query]);
+  const recentNotes = [...workspace.notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
+
+  useEffect(() => {
+    const keyboard = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setPage('search');
+        document.getElementById('global-search')?.focus();
+      }
+    };
+    window.addEventListener('keydown', keyboard);
+    return () => window.removeEventListener('keydown', keyboard);
+  }, []);
+
+  function commit(next: Workspace) {
+    if (!account) return;
+    setWorkspace(next);
+    cacheWorkspace(account.id, next);
+    setStatus('Saved on this device');
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(async () => {
+      try {
+        setStatus('Syncing…');
+        const manifestId = await saveWorkspace(account, next);
+        setAccount(current => current?.id === account.id ? { ...current, manifestId } : current);
+        setStatus('Synced to Google Drive');
+      } catch (cause) {
+        setStatus('Reconnect Drive to sync');
+        setError(cause instanceof Error ? cause.message : 'Drive sync failed.');
+      }
+    }, 700);
+  }
+
+  async function connect(hint?: string) {
+    try {
+      setError('');
+      setStatus('Connecting…');
+      const nextAccount = await connectGoogle(hint);
+      const folderId = await ensureFolder(nextAccount);
+      const loaded = await loadWorkspace(nextAccount);
+      const ready = { ...nextAccount, folderId, manifestId: loaded.manifestId };
+      notifyAccount(ready);
+      setAccount(ready);
+      setWorkspace(loaded.workspace);
+      setNoteId(null);
+      setChatId(null);
+      setPage('today');
+      setStatus('Synced to Google Drive');
+    } catch (cause) {
+      setStatus('Drive connection needed');
+      setError(cause instanceof Error ? cause.message : 'Could not connect.');
+    }
+  }
+
+  function openDate(nextDate: string) {
+    setDate(nextDate);
+    setNoteId(null);
+    setPage('diary');
+  }
+
+  function createNote() {
+    const note: Note = {
+      id: crypto.randomUUID(),
+      title: dateTitle(date),
+      date,
+      body: '',
+      attachments: [],
+      updatedAt: new Date().toISOString(),
+    };
+    commit({ ...workspace, notes: [note, ...workspace.notes], updatedAt: note.updatedAt });
+    setNoteId(note.id);
+    return note;
+  }
+
+  function createFreeNote(title = 'Untitled note') {
+    const note: Note = {
+      id: crypto.randomUUID(), title, body: '', attachments: [], updatedAt: new Date().toISOString(),
+    };
+    commit({ ...workspace, notes: [note, ...workspace.notes], updatedAt: note.updatedAt });
+    setNoteId(note.id);
+    setPage('diary');
+    return note;
+  }
+
+  function addLink() {
+    const title = linkTitle.trim();
+    if (!title) return;
+    const target = workspace.notes.find(item => item.title.toLocaleLowerCase() === title.toLocaleLowerCase());
+    const source = activeNote || {
+      id: crypto.randomUUID(), title: dateTitle(date), date, body: '', attachments: [], updatedAt: new Date().toISOString(),
+    };
+    const updatedAt = new Date().toISOString();
+    const updated = { ...source, body: `${source.body}${source.body ? '\n' : ''}[[${title}]]`, updatedAt };
+    const notes = workspace.notes.some(item => item.id === source.id)
+      ? workspace.notes.map(item => item.id === source.id ? updated : item)
+      : [updated, ...workspace.notes];
+    if (!target) notes.push({ id: crypto.randomUUID(), title, body: '', attachments: [], updatedAt });
+    commit({ ...workspace, notes, updatedAt });
+    setNoteId(source.id);
+    setLinkTitle('');
+  }
+
+  function updateNote(changes: Partial<Note>) {
+    const note = activeNote || {
+      id: crypto.randomUUID(), title: dateTitle(date), date, body: '', attachments: [], updatedAt: new Date().toISOString(),
+    };
+    const updatedAt = new Date().toISOString();
+    const updated = { ...note, ...changes, updatedAt };
+    commit({
+      ...workspace,
+      notes: workspace.notes.some(item => item.id === note.id)
+        ? workspace.notes.map(item => item.id === note.id ? updated : item)
+        : [updated, ...workspace.notes],
+      updatedAt,
+    });
+    if (!activeNote) setNoteId(note.id);
+  }
+
+  async function attachFiles(files: FileList | null) {
+    if (!account || !files?.length) return;
+    try {
+      setError('');
+      let note = activeNote || createNote();
+      const existing = new Map(workspace.notes.flatMap(item => item.attachments).map(file => [file.hash, file]));
+      for (const file of Array.from(files)) {
+        const hash = await hashFile(file);
+        const found = existing.get(hash);
+        const attachment = found
+          ? { ...found, id: crypto.randomUUID(), name: file.name }
+          : await uploadFile(account, file, hash);
+        if (!found) {
+          attachment.extractedText = await extractText(file).catch(() => '');
+          existing.set(hash, attachment);
+        }
+        note = { ...note, attachments: [...note.attachments, attachment], updatedAt: new Date().toISOString() };
+      }
+      const latest = workspace.notes.some(item => item.id === note.id)
+        ? workspace.notes.map(item => item.id === note.id ? note : item)
+        : [note, ...workspace.notes];
+      commit({ ...workspace, notes: latest, updatedAt: note.updatedAt });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Upload failed.');
+    }
+    if (fileInput.current) fileInput.current.value = '';
+  }
+
+  async function openPreview(file: Attachment) {
+    if (!account) return;
+    try {
+      setError('');
+      if (preview) URL.revokeObjectURL(preview.url);
+      const blob = await downloadFile(account, file);
+      setPreview({ file, url: URL.createObjectURL(blob) });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not preview file.');
+    }
+  }
+
+  async function downloadAttachment(file: Attachment) {
+    if (!account) return;
+    try {
+      saveBlob(await downloadFile(account, file), file.name);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not download file.');
+    }
+  }
+
+  function startVoice() {
+    const SpeechRecognition = (window as unknown as {
+      SpeechRecognition?: new () => any;
+      webkitSpeechRecognition?: new () => any;
+    }).SpeechRecognition || (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setError('Voice typing is unavailable in this browser.');
+      return;
+    }
+    const service = new SpeechRecognition();
+    service.lang = language;
+    service.continuous = true;
+    service.interimResults = true;
+    let finalized = '';
+    service.onresult = (event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => {
+      let interim = '';
+      for (let index = event.resultIndex || 0; index < event.results.length; index++) {
+        const result = event.results[index];
+        if (result.isFinal) finalized += result[0].transcript + ' ';
+        else interim += result[0].transcript;
+      }
+      setVoiceDraft((finalized + interim).trim());
+    };
+    service.onerror = (event: { error: string }) => setError(`Voice typing: ${event.error}`);
+    service.onend = () => setListening(false);
+    service.start();
+    recognition.current = service;
+    setListening(true);
+  }
+
+  function stopVoice() {
+    recognition.current?.stop();
+    setListening(false);
+  }
+
+  function applyVoice() {
+    updateNote({ body: [activeNote?.body || '', voiceDraft].filter(Boolean).join('\n') });
+    setVoiceDraft('');
+  }
+
+  function createChat() {
+    const chat: Chat = { id: crypto.randomUUID(), title: 'New chat', messages: [], updatedAt: new Date().toISOString() };
+    commit({ ...workspace, chats: [chat, ...workspace.chats], updatedAt: chat.updatedAt });
+    setChatId(chat.id);
+  }
+
+  async function sendQuestion(question: string) {
+    if (!question.trim()) return;
+    const chat = activeChat || { id: crypto.randomUUID(), title: question.slice(0, 44), messages: [], updatedAt: new Date().toISOString() };
+    const userMessage = { id: crypto.randomUUID(), role: 'user' as const, content: question };
+    const pending = { ...chat, title: chat.messages.length ? chat.title : question.slice(0, 44), messages: [...chat.messages, userMessage] };
+    const intermediate = { ...workspace, chats: [pending, ...workspace.chats.filter(item => item.id !== chat.id)] };
+    setChatId(chat.id);
+    commit(intermediate);
+    try {
+      setStatus('Asking AI…');
+      const reply = await askLibrary(intermediate, pending, question, provider);
+      const finished = {
+        ...pending,
+        messages: [...pending.messages, { id: crypto.randomUUID(), role: 'assistant' as const, content: reply.answer, sources: reply.sources }],
+        updatedAt: new Date().toISOString(),
+      };
+      commit({ ...intermediate, chats: [finished, ...intermediate.chats.filter(item => item.id !== chat.id)] });
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'AI request failed.');
+    }
+  }
+
+  async function makeBackup() {
+    if (!account) return;
+    try {
+      setStatus('Preparing backup…');
+      await exportBackup(account, workspace, passphrase);
+      setStatus('Encrypted backup downloaded');
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Backup failed.');
+    }
+  }
+
+  async function importBackup() {
+    if (!account || !restoreFile) return;
+    try {
+      setStatus('Restoring to Google Drive…');
+      const restored = await restoreBackup(account, restoreFile, passphrase, workspace);
+      const manifestId = await saveWorkspace(account, restored);
+      setAccount({ ...account, manifestId });
+      setWorkspace(restored);
+      cacheWorkspace(account.id, restored);
+      setStatus('Backup restored and synced');
+      setRestoreFile(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Restore failed.');
+    }
+  }
+
+  const monthDays = eachDayOfInterval({
+    start: startOfWeek(startOfMonth(month), { weekStartsOn: 1 }),
+    end: endOfWeek(endOfMonth(month), { weekStartsOn: 1 }),
+  });
+
+  return (
+    <div className="daybook">
+      <aside className="rail">
+        <div className="brand">❧ Daybook</div>
+        <nav aria-label="Main navigation">
+          {([
+            ['today', 'Today', '▦'],
+            ['diary', 'Diary', '▤'],
+            ['chat', 'AI Chat', '✧'],
+            ['search', 'Search', '⌕'],
+            ['settings', 'Settings', '⚙'],
+          ] as [Page, string, string][]).map(([value, label, icon]) =>
+            <button key={value} className={page === value ? 'selected' : ''} onClick={() => setPage(value)}>
+              <span aria-hidden="true">{icon}</span>{label}
+            </button>
+          )}
+        </nav>
+        <div className="rail-footer">
+          <span>{account?.email || 'Google Drive not connected'}</span>
+          <small>{status}</small>
+        </div>
+      </aside>
+      <main className="content">
+        {error && <div className="alert" role="alert">{error}<button onClick={() => setError('')}>Close</button></div>}
+        {!account && <section className="welcome">
+          <p className="eyebrow">Your own daily workspace</p>
+          <h1>A place for every day.</h1>
+          <p>Write, find, and connect your notes, files, and conversations.</p>
+          <button className="primary" onClick={() => connect()}>Continue with Google</button>
+          {!clientId() && <p className="hint">Set your Google OAuth Web Client ID in Settings. Add this site's origin to your Google Cloud authorized JavaScript origins.</p>}
+          {knownAccounts().length > 0 && <div className="known-accounts">
+            <h3>Reconnect an account</h3>
+            {knownAccounts().map(item => <button key={item.id} onClick={() => connect(item.email)}>{item.email}</button>)}
+          </div>}
+          <button className="text-button" onClick={() => setPage('settings')}>Google setup and settings</button>
+        </section>}
+        {account && page === 'today' && <section>
+          <p className="eyebrow">Today</p>
+          <h1>{dateTitle(todayKey())}</h1>
+          <button className="primary" onClick={() => openDate(todayKey())}>Open today’s diary →</button>
+          <div className="dashboard-grid">
+            <article className="paper-card">
+              <h2>Today’s note</h2>
+              <p>{workspace.notes.find(item => item.date === todayKey())?.body.slice(0, 220) || 'Begin with a thought, a plan, or a memory.'}</p>
+            </article>
+            <article className="paper-card">
+              <h2>Recent notes</h2>
+              {recentNotes.map(note => <button className="list-row" key={note.id} onClick={() => { setNoteId(note.id); setDate(note.date || todayKey()); setPage('diary'); }}>{note.title}<span>→</span></button>)}
+            </article>
+            <article className="paper-card">
+              <h2>Recent chats</h2>
+              {workspace.chats.slice(0, 5).map(chat => <button className="list-row" key={chat.id} onClick={() => { setChatId(chat.id); setPage('chat'); }}>{chat.title}<span>→</span></button>)}
+            </article>
+          </div>
+        </section>}
+        {account && page === 'diary' && <section>
+          <div className="heading-row">
+            <div><p className="eyebrow">Diary</p><h1>{activeNote?.title || dateTitle(date)}</h1></div>
+            <div className="heading-actions"><button className="quiet" onClick={() => openDate(todayKey())}>Today</button><button className="primary" onClick={() => createFreeNote()}>＋ New note</button></div>
+          </div>
+          <div className="diary-grid">
+            <div className="calendar paper-card">
+              <div className="calendar-top"><button onClick={() => setMonth(subMonths(month, 1))}>‹</button><h2>{format(month, 'MMMM yyyy')}</h2><button onClick={() => setMonth(addMonths(month, 1))}>›</button></div>
+              <div className="calendar-days">{['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day => <b key={day}>{day}</b>)}
+                {monthDays.map(day => {
+                  const key = format(day, 'yyyy-MM-dd');
+                  return <button key={key} className={key === date ? 'current' : ''} onClick={() => openDate(key)}>{format(day, 'd')}{workspace.notes.some(note => note.date === key) && <i />}</button>;
+                })}
+              </div>
+              <button className="quiet" onClick={() => openDate(todayKey())}>Go to today</button>
+            </div>
+            <div className="editor paper-card">
+              {activeNote && <><label className="field-label" htmlFor="note-title">Title</label><input className="title-input" id="note-title" value={activeNote.title} onChange={event => updateNote({ title: event.target.value })} /></>}
+              <label className="field-label" htmlFor="note-body">Daily entry</label>
+              <textarea id="note-body" placeholder="What’s on your mind?" value={activeNote?.body || ''} onChange={event => updateNote({ body: event.target.value })} />
+              <div className="editor-actions">
+                <input ref={fileInput} type="file" multiple hidden onChange={event => attachFiles(event.target.files)} />
+                <button className="quiet" onClick={() => fileInput.current?.click()}>＋ Attach files</button>
+                <select aria-label="Dictation language" value={language} onChange={event => setLanguage(event.target.value)}>
+                  <option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option><option value="en-US">English (US)</option><option value="es-ES">Spanish</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="ja-JP">Japanese</option><option value="ar-SA">Arabic</option>
+                </select>
+                <button className="quiet" onClick={listening ? stopVoice : startVoice}>{listening ? '■ Stop voice typing' : '● Voice typing'}</button>
+              </div>
+              {voiceDraft && <div className="voice-review"><strong>Review transcript</strong><textarea value={voiceDraft} onChange={event => setVoiceDraft(event.target.value)} /><button className="primary" onClick={applyVoice}>Insert into diary</button><button className="quiet" onClick={() => setVoiceDraft('')}>Discard</button></div>}
+              <div className="attachments">
+                {activeNote?.attachments.map(file => <button key={file.id} className="attachment" onClick={() => openPreview(file)}>▧ <span>{file.name}<small>{(file.size / 1024).toFixed(0)} KB</small></span></button>)}
+              </div>
+              <div className="links"><h3>Links and backlinks</h3>
+                <p>Type [[Note title]] in your diary to connect notes.</p>
+                <div className="link-form"><input value={linkTitle} onChange={event => setLinkTitle(event.target.value)} placeholder="Link an idea, person, or note" onKeyDown={event => { if (event.key === 'Enter') addLink(); }} /><button className="quiet" onClick={addLink}>Add link</button></div>
+                {activeNote && noteLinks(activeNote, workspace).map(note => <button key={note.id} onClick={() => { setNoteId(note.id); setDate(note.date || date); }}>↗ {note.title}</button>)}
+                {activeNote && backlinks(activeNote, workspace).map(note => <button key={note.id} onClick={() => { setNoteId(note.id); setDate(note.date || date); }}>↩ {note.title}</button>)}
+              </div>
+            </div>
+          </div>
+        </section>}
+        {account && page === 'chat' && <section className="chat-page">
+          <div className="chat-list paper-card"><button className="primary" onClick={createChat}>＋ New chat</button>{workspace.chats.map(chat => <button className={chat.id === activeChat?.id ? 'list-row active' : 'list-row'} key={chat.id} onClick={() => setChatId(chat.id)}>{chat.title}</button>)}</div>
+          <div className="chat-main paper-card"><div className="heading-row"><div><p className="eyebrow">AI Chat</p><h1>{activeChat?.title || 'Ask across your library'}</h1></div><span>{provider.provider}</span></div>
+            <p className="hint">Your indexed notes, file text, and chats are searched for every model. Replies show the sources sent as context.</p>
+            <div className="messages">{activeChat?.messages.map(message => <article className={message.role} key={message.id}><p>{message.content}</p>{message.sources?.map((source, index) => <button key={index} className="source" onClick={() => { if (source.noteId) { const note = workspace.notes.find(item => item.id === source.noteId); setNoteId(source.noteId); setDate(note?.date || todayKey()); setPage('diary'); } else if (source.chatId) setChatId(source.chatId); }}>{source.label}</button>)}</article>)}</div>
+            <form onSubmit={event => { event.preventDefault(); const form = event.currentTarget; const input = form.elements.namedItem('question') as HTMLTextAreaElement; const question = input.value; input.value = ''; sendQuestion(question); }}><textarea name="question" placeholder="Ask about your diary, files, and chats" /><button className="primary" type="submit">Send</button></form>
+          </div>
+        </section>}
+        {account && page === 'search' && <section><p className="eyebrow">Find anything</p><h1>Search your workspace</h1><input id="global-search" className="search-input" autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Search notes, files, and chats" /><div className="search-results">{results.map(result => <button className="list-row paper-card" key={result.kind + result.id} onClick={() => { if (result.kind === 'note') { setNoteId(result.id); setDate(result.date || todayKey()); setPage('diary'); } else { setChatId(result.id); setPage('chat'); } }}><span><small>{result.kind} {result.date || ''}</small><strong>{result.label}</strong><em>{result.excerpt}</em></span><span>→</span></button>)}</div></section>}
+        {page === 'settings' && <section><p className="eyebrow">Settings</p><h1>Accounts, AI & backup</h1>
+          <div className="settings-grid">
+            <article className="paper-card"><h2>Google Drive</h2><p>Connect each account to its own private workspace.</p><label className="field-label" htmlFor="client-id">OAuth Web Client ID</label><input id="client-id" defaultValue={clientId()} placeholder="Google OAuth Web Client ID" onBlur={event => saveClientId(event.target.value)} /><p className="hint">Add this website’s origin in Google Cloud Console. Save the Client ID here, then connect.</p><button className="primary" onClick={() => connect()}>{account ? 'Add Google account' : 'Connect Google'}</button>{knownAccounts().map(item => <button className="list-row" key={item.id} onClick={() => connect(item.email)}>{item.email}<span>{account?.id === item.id ? 'Active' : 'Connect'}</span></button>)}{account?.folderId && <a href={`https://drive.google.com/drive/folders/${account.folderId}`} target="_blank" rel="noreferrer">Open visible Daybook folder ↗</a>}</article>
+            <article className="paper-card"><h2>AI provider</h2><p>Your key stays in this browser session.</p><select value={provider.provider} onChange={event => { const next = { provider: event.target.value as Provider, key: '', model: modelDefaults[event.target.value as Provider] }; setProvider(next); saveProvider(next); }}><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="groq">Groq</option></select><label className="field-label" htmlFor="api-key">API key</label><input id="api-key" type="password" value={provider.key} onChange={event => { const next = { ...provider, key: event.target.value }; setProvider(next); saveProvider(next); }} /><label className="field-label" htmlFor="model">Model</label><input id="model" value={provider.model} onChange={event => { const next = { ...provider, model: event.target.value }; setProvider(next); saveProvider(next); }} /><button className="quiet" onClick={() => { const next = { ...provider, key: '' }; setProvider(next); saveProvider(next); }}>Remove key</button></article>
+            <article className="paper-card"><h2>Encrypted backup</h2><p>Download your notes, chats, links, and original files. Restore them to the connected account.</p><label className="field-label" htmlFor="passphrase">Backup passphrase</label><input id="passphrase" type="password" value={passphrase} onChange={event => setPassphrase(event.target.value)} /><button className="primary" disabled={!account} onClick={makeBackup}>Download encrypted backup</button><label className="field-label" htmlFor="restore-file">Restore backup file</label><input id="restore-file" type="file" accept=".daybook" onChange={event => setRestoreFile(event.target.files?.[0] || null)} /><button className="quiet" disabled={!account || !restoreFile} onClick={importBackup}>Restore into {account?.email || 'connected account'}</button></article>
+          </div>
+        </section>}
+      </main>
+      {preview && <div className="preview-backdrop" role="dialog" aria-modal="true" aria-label={preview.file.name}><div className="preview-dialog"><div className="preview-top"><strong>{preview.file.name}</strong><div><button className="primary" onClick={() => downloadAttachment(preview.file)}>↓ Download</button><button className="quiet" onClick={() => { URL.revokeObjectURL(preview.url); setPreview(null); }}>Close</button></div></div>{preview.file.mime.startsWith('image/') ? <img src={preview.url} alt={preview.file.name} /> : preview.file.mime === 'application/pdf' ? <iframe src={preview.url} title={preview.file.name} /> : preview.file.mime.startsWith('text/') ? <iframe src={preview.url} title={preview.file.name} /> : <p>Preview unavailable for this file type. Use Download to save the original.</p>}</div></div>}
+    </div>
+  );
+}
