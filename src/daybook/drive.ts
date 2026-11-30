@@ -11,6 +11,7 @@ declare global {
             client_id: string;
             scope: string;
             callback: (response: GoogleTokenResponse) => void;
+            error_callback?: (error: { type?: string }) => void;
             hint?: string;
           }): { requestAccessToken(options?: { prompt?: string; hint?: string }): void };
         };
@@ -41,15 +42,18 @@ export async function connectGoogle(hint?: string): Promise<Account> {
   if (!id) throw new Error('Add a Google OAuth Web Client ID in Settings first.');
   if (!window.google?.accounts?.oauth2) throw new Error('Google sign-in is still loading. Try again.');
   const response = await new Promise<GoogleTokenResponse>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Google sign-in timed out. Allow popups and try again in a regular browser.')), 60_000);
     const client = window.google!.accounts.oauth2.initTokenClient({
       client_id: id,
       scope: SCOPES,
       hint,
-      callback: resolve,
+      callback: value => { clearTimeout(timer); resolve(value); },
+      error_callback: error => { clearTimeout(timer); reject(new Error(`Google sign-in: ${error.type || 'popup failed'}. Allow popups and try again.`)); },
     });
     try {
       client.requestAccessToken({ prompt: 'consent', hint });
     } catch (error) {
+      clearTimeout(timer);
       reject(error);
     }
   });
