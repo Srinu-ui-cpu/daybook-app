@@ -6,6 +6,7 @@ export type Attachment = {
   size: number;
   driveId: string;
   extractedText?: string;
+  description?: string;
 };
 
 export type Note = {
@@ -83,7 +84,7 @@ export function textOf(note: Note): string {
   return [
     note.title,
     note.body,
-    ...note.attachments.map(file => `${file.name} ${file.extractedText || ''}`),
+    ...note.attachments.map(file => `${file.name} ${file.description || ''} ${file.extractedText || ''}`),
   ].join('\n');
 }
 
@@ -105,8 +106,8 @@ export function searchWorkspace(workspace: Workspace, input: string) {
       kind: 'file' as const,
       label: attachment.name,
       date: note.date,
-      excerpt: attachment.extractedText?.slice(0, 180) || `Attached to ${note.title}`,
-      content: `${attachment.name}\n${attachment.extractedText || ''}`,
+      excerpt: attachment.description?.slice(0, 180) || attachment.extractedText?.slice(0, 180) || `Attached to ${note.title}`,
+      content: `${attachment.name}\n${attachment.description || ''}\n${attachment.extractedText || ''}`,
       attachment,
     }))),
     ...workspace.chats.map(chat => ({

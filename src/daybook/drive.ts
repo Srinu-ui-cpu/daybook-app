@@ -30,7 +30,9 @@ const SCOPES = [
 ].join(' ');
 
 export function clientId(): string {
-  return localStorage.getItem('daybook:google-client-id') || import.meta.env.VITE_GOOGLE_CLIENT_ID || '';
+  return localStorage.getItem('daybook:google-client-id')
+    || import.meta.env.VITE_GOOGLE_CLIENT_ID
+    || '634475536724-0e7apq2ee7p3udvuktuldtip5g54t2ru.apps.googleusercontent.com';
 }
 
 export function saveClientId(id: string): void {

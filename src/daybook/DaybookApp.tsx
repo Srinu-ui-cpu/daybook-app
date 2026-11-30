@@ -49,6 +49,7 @@ export default function DaybookApp() {
   const [error, setError] = useState('');
   const [provider, setProvider] = useState<ProviderSettings>(loadProvider);
   const [preview, setPreview] = useState<{ file: Attachment; url: string } | null>(null);
+  const [diaryAIResponse, setDiaryAIResponse] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [language, setLanguage] = useState('en-IN');
@@ -203,13 +204,19 @@ export default function DaybookApp() {
       let note = activeNote || createNote();
       const existing = new Map(workspace.notes.flatMap(item => item.attachments).map(file => [file.hash, file]));
       for (const file of Array.from(files)) {
+        setStatus(`Adding ${file.name}…`);
         const hash = await hashFile(file);
         const found = existing.get(hash);
         const attachment = found
           ? { ...found, id: crypto.randomUUID(), name: file.name }
           : await uploadFile(account, file, hash);
         if (!found) {
-          attachment.extractedText = await extractText(file).catch(() => '');
+          try {
+            setStatus(`Indexing ${file.name}…`);
+            attachment.extractedText = await extractText(file, provider);
+          } catch (cause) {
+            setError(`${file.name} was attached, but text indexing failed: ${cause instanceof Error ? cause.message : 'unknown error'}. Add a description in its preview.`);
+          }
           existing.set(hash, attachment);
         }
         note = { ...note, attachments: [...note.attachments, attachment], updatedAt: new Date().toISOString() };
@@ -245,6 +252,43 @@ export default function DaybookApp() {
       saveBlob(await downloadFile(account, file), file.name);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not download file.');
+    }
+  }
+
+  function describeAttachment(file: Attachment, description: string) {
+    const current = workspaceRef.current;
+    const updatedAt = new Date().toISOString();
+    const notes = current.notes.map(note => ({
+      ...note,
+      attachments: note.attachments.map(item => item.id === file.id ? { ...item, description } : item),
+    }));
+    commit({ ...current, notes, updatedAt });
+    setPreview(value => value?.file.id === file.id ? { ...value, file: { ...value.file, description } } : value);
+  }
+
+  async function runDiaryAI(action: 'summarize' | 'connections' | 'rewrite') {
+    if (!activeNote?.body.trim()) { setError('Write a diary entry first.'); return; }
+    const question = action === 'summarize'
+      ? `Summarize my note "${activeNote.title}" and suggest three useful next steps.`
+      : action === 'connections'
+        ? `Find meaningful connections between my note "${activeNote.title}" and my other notes, files, or chats. Cite the sources.`
+        : `Rewrite my note "${activeNote.title}" clearly while preserving my meaning and voice. Return only the improved text.`;
+    const chat: Chat = {
+      id: crypto.randomUUID(), title: `${action}: ${activeNote.title}`,
+      messages: [{ id: crypto.randomUUID(), role: 'user', content: question }],
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      setDiaryAIResponse('Thinking…');
+      const reply = await askLibrary(workspaceRef.current, chat, question, provider);
+      setDiaryAIResponse(reply.answer);
+      const updatedAt = new Date().toISOString();
+      const saved = { ...chat, messages: [...chat.messages, { id: crypto.randomUUID(), role: 'assistant' as const, content: reply.answer, sources: reply.sources }], updatedAt };
+      const current = workspaceRef.current;
+      commit({ ...current, chats: [saved, ...current.chats], updatedAt });
+    } catch (cause) {
+      setDiaryAIResponse('');
+      setError(cause instanceof Error ? cause.message : 'Diary AI failed.');
     }
   }
 
@@ -433,6 +477,8 @@ export default function DaybookApp() {
                 {language === 'other' && <input className="locale-input" aria-label="Language code" placeholder="Language code, e.g. ta-IN" value={customLanguage} onChange={event => setCustomLanguage(event.target.value)} />}
                 <button className="quiet" onClick={listening ? stopVoice : startVoice}>{listening ? '■ Stop voice typing' : '● Voice typing'}</button>
               </div>
+              <div className="diary-ai-actions"><span>AI for this entry</span><button className="quiet" onClick={() => runDiaryAI('summarize')}>Summarize</button><button className="quiet" onClick={() => runDiaryAI('connections')}>Find connections</button><button className="quiet" onClick={() => runDiaryAI('rewrite')}>Improve writing</button></div>
+              {diaryAIResponse && <div className="diary-ai-result"><strong>AI response</strong><p>{diaryAIResponse}</p><button className="quiet" onClick={() => updateNote({ body: `${activeNote?.body || ''}\n\n${diaryAIResponse}` })}>Add to note</button></div>}
               {voiceDraft && <div className="voice-review"><strong>Live transcript</strong><p>Final phrases enter your diary automatically. Correct any words in the editor.</p><textarea value={voiceDraft} onChange={event => setVoiceDraft(event.target.value)} /><button className="primary" onClick={applyVoice}>Insert remaining words</button><button className="quiet" onClick={() => setVoiceDraft('')}>Discard</button></div>}
               <div className="attachments">
                 {activeNote?.attachments.map(file => <button key={file.id} className="attachment" onClick={() => openPreview(file)}>▧ <span>{file.name}<small>{(file.size / 1024).toFixed(0)} KB</small></span></button>)}
@@ -463,7 +509,7 @@ export default function DaybookApp() {
           </div>
         </section>}
       </main>
-      {preview && <div className="preview-backdrop" role="dialog" aria-modal="true" aria-label={preview.file.name}><div className="preview-dialog"><div className="preview-top"><strong>{preview.file.name}</strong><div><button className="primary" onClick={() => downloadAttachment(preview.file)}>↓ Download</button><button className="quiet" onClick={() => { URL.revokeObjectURL(preview.url); setPreview(null); }}>Close</button></div></div>{preview.file.mime.startsWith('image/') ? <img src={preview.url} alt={preview.file.name} /> : preview.file.mime === 'application/pdf' ? <iframe src={preview.url} title={preview.file.name} /> : preview.file.mime.startsWith('text/') ? <iframe src={preview.url} title={preview.file.name} /> : <p>Preview unavailable for this file type. Use Download to save the original.</p>}</div></div>}
+      {preview && <div className="preview-backdrop" role="dialog" aria-modal="true" aria-label={preview.file.name}><div className="preview-dialog"><div className="preview-top"><strong>{preview.file.name}</strong><div><button className="primary" onClick={() => downloadAttachment(preview.file)}>↓ Download</button><button className="quiet" onClick={() => { URL.revokeObjectURL(preview.url); setPreview(null); }}>Close</button></div></div><div className="preview-body">{preview.file.mime.startsWith('image/') ? <img src={preview.url} alt={preview.file.name} /> : preview.file.mime === 'application/pdf' ? <iframe src={preview.url} title={preview.file.name} /> : preview.file.mime.startsWith('text/') ? <iframe src={preview.url} title={preview.file.name} /> : <p>Preview unavailable for this file type. Use Download to save the original.</p>}</div><div className="preview-knowledge"><label htmlFor="file-description">Knowledge for AI and search</label><textarea id="file-description" placeholder="Add a description or transcript for files that cannot be read automatically" value={preview.file.description || ''} onChange={event => describeAttachment(preview.file, event.target.value)} /></div></div></div>}
     </div>
   );
 }

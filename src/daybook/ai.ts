@@ -18,7 +18,50 @@ export function saveProvider(settings: ProviderSettings): void {
   sessionStorage.setItem('daybook:provider', JSON.stringify(settings));
 }
 
-export async function extractText(file: File): Promise<string> {
+async function makeOcrWorker() {
+  const { createWorker } = await import('tesseract.js');
+  const workerPath = (await import('tesseract.js/dist/worker.min.js?url')).default;
+  return createWorker('eng', 1, { workerPath });
+}
+
+async function base64File(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result).split(',')[1] || '');
+    reader.onerror = () => reject(new Error('Could not read the audio file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+async function transcribeAudio(file: File, settings: ProviderSettings): Promise<string> {
+  if (!settings.key.trim()) return '';
+  if (settings.provider === 'gemini') {
+    if (file.size > 15_000_000) throw new Error('Gemini inline audio is limited to about 15 MB here. Add a manual transcript in the file preview.');
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(settings.model)}:generateContent?key=${encodeURIComponent(settings.key)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ contents: [{ parts: [
+        { text: 'Transcribe all speech in this recording in its original language. Return the transcript only.' },
+        { inline_data: { mime_type: file.type || 'audio/mpeg', data: await base64File(file) } },
+      ] }] }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error?.message || 'Gemini audio transcription failed.');
+    return result.candidates?.[0]?.content?.parts?.map((part: { text?: string }) => part.text || '').join('') || '';
+  }
+  const endpoint = settings.provider === 'openai'
+    ? 'https://api.openai.com/v1/audio/transcriptions'
+    : 'https://api.groq.com/openai/v1/audio/transcriptions';
+  const form = new FormData();
+  form.append('file', file);
+  form.append('model', settings.provider === 'openai' ? 'gpt-transcribe' : 'whisper-large-v3-turbo');
+  const response = await fetch(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${settings.key}` }, body: form });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error?.message || 'Audio transcription failed.');
+  return result.text || '';
+}
+
+export async function extractText(file: File, settings?: ProviderSettings): Promise<string> {
   if (file.type.startsWith('text/') || /\.(md|csv|json|txt|html|xml|yaml|yml|log)$/i.test(file.name)) {
     return (await file.text()).slice(0, 150_000);
   }
@@ -40,17 +83,43 @@ export async function extractText(file: File): Promise<string> {
     }
     return chunks.join('\n').slice(0, 150_000);
   }
+  if (file.type.startsWith('image/')) {
+    const worker = await makeOcrWorker();
+    try { return (await worker.recognize(file)).data.text.slice(0, 150_000); }
+    finally { await worker.terminate(); }
+  }
+  if (file.type.startsWith('audio/') || /\.(mp3|wav|m4a|ogg|webm)$/i.test(file.name)) {
+    return settings ? (await transcribeAudio(file, settings)).slice(0, 150_000) : '';
+  }
   if (file.type === 'application/pdf') {
     const pdfjs = await import('pdfjs-dist');
     const worker = await import('pdfjs-dist/build/pdf.worker.min.mjs?url');
     pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
-    const document = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
+    const pdfDocument = await pdfjs.getDocument({ data: await file.arrayBuffer() }).promise;
     const pages: string[] = [];
-    for (let pageNumber = 1; pageNumber <= document.numPages; pageNumber++) {
-      const page = await document.getPage(pageNumber);
-      const content = await page.getTextContent();
-      pages.push(`Page ${pageNumber}: ${content.items.map(item => 'str' in item ? item.str : '').join(' ')}`);
-      if (pages.join('').length > 150_000) break;
+    let ocrWorker: Awaited<ReturnType<typeof makeOcrWorker>> | null = null;
+    try {
+      for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber++) {
+        const page = await pdfDocument.getPage(pageNumber);
+        const content = await page.getTextContent();
+        let text = content.items.map(item => 'str' in item ? item.str : '').join(' ');
+        if (text.trim().length < 20) {
+          const viewport = page.getViewport({ scale: 1.5 });
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.ceil(viewport.width);
+          canvas.height = Math.ceil(viewport.height);
+          const canvasContext = canvas.getContext('2d');
+          if (canvasContext) {
+            await page.render({ canvas, canvasContext, viewport }).promise;
+            ocrWorker ||= await makeOcrWorker();
+            text = (await ocrWorker.recognize(canvas)).data.text;
+          }
+        }
+        pages.push(`Page ${pageNumber}: ${text}`);
+        if (pages.join('').length > 150_000) break;
+      }
+    } finally {
+      await ocrWorker?.terminate();
     }
     return pages.join('\n');
   }

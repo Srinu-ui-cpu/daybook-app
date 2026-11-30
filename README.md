@@ -8,11 +8,12 @@ Daybook is a daily notes workspace with a calendar, linked notes, file attachmen
 - Global search over note bodies, attachment names and extracted text, and previous chats
 - Attachment cards with an in-app preview and a direct download button
 - SHA-256 file deduplication: attaching the same bytes again reuses the existing Drive file
-- One retrieval layer for Gemini, OpenAI, and Groq BYOK chat, with links to retrieved sources
+- One retrieval layer for Gemini, OpenAI, and Groq BYOK chat, with links to retrieved sources and AI actions inside the diary
 - Google sign-in and Drive access; account switching keeps each account's workspace separate
 - A visible, empty `Daybook` folder in My Drive; notes, chats, and attached originals are stored in Google's hidden `appDataFolder`
 - Encrypted `.daybook` export containing notes, chats, and original files; restore uploads originals to a different connected Google account
 - Browser speech dictation with language selection, automatic insertion of final phrases, and editable text for corrections
+- Local OCR for images and scanned PDF pages, and optional audio transcription through the selected BYOK provider; file descriptions can add context for any format
 
 ## Local development
 
@@ -29,7 +30,7 @@ npm run dev
 2. Enable the **Google Drive API**.
 3. Create an **OAuth 2.0 Web application** client. Add the deployed site origin (for example, `https://your-site.onrender.com`) to **Authorized JavaScript origins**. Add `http://localhost:5173` for local development.
 4. Configure the scopes `openid`, `userinfo.email`, `userinfo.profile`, `drive.file`, and `drive.appdata` as needed by the consent screen. Add test users while the app is in testing. Google may require verification before broad public access.
-5. Enter the Web Client ID in Daybook Settings or set `VITE_GOOGLE_CLIENT_ID` at build time. The client ID is public; **never put a client secret in this app**.
+5. The app defaults to the public Web Client ID from p1tasker. To use another client, enter its ID in Daybook Settings or set `VITE_GOOGLE_CLIENT_ID` at build time. The client ID is public; **never put a client secret in this app**.
 
 Daybook requests a short-lived Google access token in the browser. Reconnect when it expires. The token is not put in the Drive workspace or backup.
 
@@ -37,12 +38,12 @@ Daybook requests a short-lived Google access token in the browser. Reconnect whe
 
 Enter a Gemini, OpenAI, or Groq key in Settings. The key stays in browser session storage and is sent directly to that provider. The app sends retrieved diary, file, and chat excerpts to the selected model. Changing models uses the same local retrieval index. Provider policies apply to content sent to them.
 
-The text index currently handles plain text, Markdown, CSV, JSON, HTML/XML, text-based PDFs, DOCX, XLSX, and PPTX. Scanned PDFs, images, audio, and other binaries are searchable by filename only; they are retained as original files in Drive. The index is stored in the hidden Drive workspace, so it syncs between devices. Very large files and backups may exceed browser memory or API limits. Backup encryption uses PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM with a random salt and nonce. Security depends on a strong, secret passphrase; no software can promise a file is uncrackable.
+The text index handles plain text, Markdown, CSV, JSON, HTML/XML, text-based PDFs, DOCX, XLSX, and PPTX. Images and scanned PDF pages use browser-based English OCR. Audio can be transcribed when a compatible BYOK provider key is set. Any file can have a user-written description in its preview to make its content available to search and AI. OCR and transcription can make mistakes; some formats, large files, videos, and unsupported languages may need a manual description. The index is stored in the hidden Drive workspace, so it syncs between devices. Very large files and backups may exceed browser memory or API limits. Backup encryption uses PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM with a random salt and nonce. Security depends on a strong, secret passphrase; no software can promise a file is uncrackable.
 
 Speech recognition accuracy and language availability depend on the browser's recognition service, microphone quality, and spoken language. Review and correct dictated text in the diary; perfect transcription cannot be guaranteed.
 
 The hidden Drive app data folder is hidden from normal Drive browsing, but it is **not end-to-end encryption**. Google and anyone with access to the user's Google account may access the underlying data. The visible folder is intentionally empty because Google Drive cannot nest visible folders around appDataFolder files.
 
-## Render deployment
+## Vercel deployment
 
-Create a Static Site from this repository. Use `npm ci && npm run build` as the build command and `dist` as the publish directory. After Render assigns the site URL, add its origin to the Google OAuth client's Authorized JavaScript origins.
+Import this repository as a Vite project. The build command is `npm run build` and the output directory is `dist`. Add the production site's origin to the Google OAuth client's Authorized JavaScript origins.
