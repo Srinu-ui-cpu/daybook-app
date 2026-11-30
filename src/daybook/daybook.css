@@ -53,6 +53,7 @@ button { cursor: pointer; }
 .field-label { display: block; font-weight: 700; color: #375843; margin: 12px 0 7px; font-size: 13px; }
 .editor > textarea { display: block; width: 100%; min-height: 340px; resize: vertical; border: 0; outline: 0; background: transparent; line-height: 1.85; font-size: 16px; color: #29362c; }
 .editor-actions { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; border-top: 1px solid #edf0e9; padding: 16px 0; }
+.locale-input { max-width: 180px; border: 1px solid #d8e0d7; background: #fff; border-radius: 8px; padding: 10px 12px; }
 .daybook select, .settings-grid input, .search-input, .chat-main form textarea, .voice-review textarea { border: 1px solid #d8e0d7; background: #fff; border-radius: 8px; padding: 10px 12px; color: #263b2f; outline-color: #4e8a6c; }
 .attachments { display: flex; flex-wrap: wrap; gap: 8px; padding: 6px 0 16px; }
 .attachment { display: flex; align-items: center; gap: 8px; max-width: 230px; background: #edf4ec; border: 1px solid #d7e5d6; border-radius: 8px; padding: 10px; color: #315640; text-align: left; overflow: hidden; }

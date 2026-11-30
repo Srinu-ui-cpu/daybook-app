@@ -52,10 +52,13 @@ export default function DaybookApp() {
   const [passphrase, setPassphrase] = useState('');
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [language, setLanguage] = useState('en-IN');
+  const [customLanguage, setCustomLanguage] = useState('');
   const [listening, setListening] = useState(false);
   const [voiceDraft, setVoiceDraft] = useState('');
   const [linkTitle, setLinkTitle] = useState('');
   const recognition = useRef<{ stop(): void } | null>(null);
+  const workspaceRef = useRef(workspace);
+  const voiceNoteId = useRef<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
@@ -80,6 +83,7 @@ export default function DaybookApp() {
 
   function commit(next: Workspace) {
     if (!account) return;
+    workspaceRef.current = next;
     setWorkspace(next);
     cacheWorkspace(account.id, next);
     setStatus('Saved on this device');
@@ -108,6 +112,7 @@ export default function DaybookApp() {
       notifyAccount(ready);
       setAccount(ready);
       setWorkspace(loaded.workspace);
+      workspaceRef.current = loaded.workspace;
       setNoteId(null);
       setChatId(null);
       setPage('today');
@@ -182,6 +187,15 @@ export default function DaybookApp() {
     if (!activeNote) setNoteId(note.id);
   }
 
+  function appendDictation(words: string) {
+    const latest = workspaceRef.current;
+    const target = latest.notes.find(item => item.id === voiceNoteId.current);
+    if (!target) return;
+    const updatedAt = new Date().toISOString();
+    const updated = { ...target, body: `${target.body}${target.body && !/\s$/.test(target.body) ? ' ' : ''}${words.trim()} `, updatedAt };
+    commit({ ...latest, notes: latest.notes.map(item => item.id === target.id ? updated : item), updatedAt });
+  }
+
   async function attachFiles(files: FileList | null) {
     if (!account || !files?.length) return;
     try {
@@ -200,10 +214,13 @@ export default function DaybookApp() {
         }
         note = { ...note, attachments: [...note.attachments, attachment], updatedAt: new Date().toISOString() };
       }
-      const latest = workspace.notes.some(item => item.id === note.id)
-        ? workspace.notes.map(item => item.id === note.id ? note : item)
-        : [note, ...workspace.notes];
-      commit({ ...workspace, notes: latest, updatedAt: note.updatedAt });
+      const current = workspaceRef.current;
+      const latestNote = current.notes.find(item => item.id === note.id);
+      const merged = { ...note, body: latestNote?.body || note.body, attachments: [...(latestNote?.attachments || []), ...note.attachments.filter(item => !latestNote?.attachments.some(existingFile => existingFile.id === item.id))] };
+      const latest = current.notes.some(item => item.id === note.id)
+        ? current.notes.map(item => item.id === note.id ? merged : item)
+        : [merged, ...current.notes];
+      commit({ ...current, notes: latest, updatedAt: note.updatedAt });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Upload failed.');
     }
@@ -241,18 +258,19 @@ export default function DaybookApp() {
       return;
     }
     const service = new SpeechRecognition();
-    service.lang = language;
+    const target = activeNote || createNote();
+    voiceNoteId.current = target.id;
+    service.lang = language === 'other' ? customLanguage.trim() || 'en-US' : language;
     service.continuous = true;
     service.interimResults = true;
-    let finalized = '';
     service.onresult = (event: { resultIndex: number; results: ArrayLike<{ isFinal: boolean; 0: { transcript: string } }> }) => {
       let interim = '';
       for (let index = event.resultIndex || 0; index < event.results.length; index++) {
         const result = event.results[index];
-        if (result.isFinal) finalized += result[0].transcript + ' ';
+        if (result.isFinal) appendDictation(result[0].transcript);
         else interim += result[0].transcript;
       }
-      setVoiceDraft((finalized + interim).trim());
+      setVoiceDraft(interim.trim());
     };
     service.onerror = (event: { error: string }) => setError(`Voice typing: ${event.error}`);
     service.onend = () => setListening(false);
@@ -267,7 +285,7 @@ export default function DaybookApp() {
   }
 
   function applyVoice() {
-    updateNote({ body: [activeNote?.body || '', voiceDraft].filter(Boolean).join('\n') });
+    appendDictation(voiceDraft);
     setVoiceDraft('');
   }
 
@@ -410,11 +428,12 @@ export default function DaybookApp() {
                 <input ref={fileInput} type="file" multiple hidden onChange={event => attachFiles(event.target.files)} />
                 <button className="quiet" onClick={() => fileInput.current?.click()}>＋ Attach files</button>
                 <select aria-label="Dictation language" value={language} onChange={event => setLanguage(event.target.value)}>
-                  <option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option><option value="en-US">English (US)</option><option value="es-ES">Spanish</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="ja-JP">Japanese</option><option value="ar-SA">Arabic</option>
+                  <option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option><option value="en-US">English (US)</option><option value="es-ES">Spanish</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="ja-JP">Japanese</option><option value="ar-SA">Arabic</option><option value="other">Other language</option>
                 </select>
+                {language === 'other' && <input className="locale-input" aria-label="Language code" placeholder="Language code, e.g. ta-IN" value={customLanguage} onChange={event => setCustomLanguage(event.target.value)} />}
                 <button className="quiet" onClick={listening ? stopVoice : startVoice}>{listening ? '■ Stop voice typing' : '● Voice typing'}</button>
               </div>
-              {voiceDraft && <div className="voice-review"><strong>Review transcript</strong><textarea value={voiceDraft} onChange={event => setVoiceDraft(event.target.value)} /><button className="primary" onClick={applyVoice}>Insert into diary</button><button className="quiet" onClick={() => setVoiceDraft('')}>Discard</button></div>}
+              {voiceDraft && <div className="voice-review"><strong>Live transcript</strong><p>Final phrases enter your diary automatically. Correct any words in the editor.</p><textarea value={voiceDraft} onChange={event => setVoiceDraft(event.target.value)} /><button className="primary" onClick={applyVoice}>Insert remaining words</button><button className="quiet" onClick={() => setVoiceDraft('')}>Discard</button></div>}
               <div className="attachments">
                 {activeNote?.attachments.map(file => <button key={file.id} className="attachment" onClick={() => openPreview(file)}>▧ <span>{file.name}<small>{(file.size / 1024).toFixed(0)} KB</small></span></button>)}
               </div>

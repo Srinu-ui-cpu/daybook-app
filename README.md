@@ -12,7 +12,7 @@ Daybook is a daily notes workspace with a calendar, linked notes, file attachmen
 - Google sign-in and Drive access; account switching keeps each account's workspace separate
 - A visible, empty `Daybook` folder in My Drive; notes, chats, and attached originals are stored in Google's hidden `appDataFolder`
 - Encrypted `.daybook` export containing notes, chats, and original files; restore uploads originals to a different connected Google account
-- Browser speech dictation with language selection and editable transcript review
+- Browser speech dictation with language selection, automatic insertion of final phrases, and editable text for corrections
 
 ## Local development
 
@@ -38,6 +38,8 @@ Daybook requests a short-lived Google access token in the browser. Reconnect whe
 Enter a Gemini, OpenAI, or Groq key in Settings. The key stays in browser session storage and is sent directly to that provider. The app sends retrieved diary, file, and chat excerpts to the selected model. Changing models uses the same local retrieval index. Provider policies apply to content sent to them.
 
 The text index currently handles plain text, Markdown, CSV, JSON, HTML/XML, text-based PDFs, DOCX, XLSX, and PPTX. Scanned PDFs, images, audio, and other binaries are searchable by filename only; they are retained as original files in Drive. The index is stored in the hidden Drive workspace, so it syncs between devices. Very large files and backups may exceed browser memory or API limits. Backup encryption uses PBKDF2-SHA-256 (600,000 iterations) and AES-256-GCM with a random salt and nonce. Security depends on a strong, secret passphrase; no software can promise a file is uncrackable.
+
+Speech recognition accuracy and language availability depend on the browser's recognition service, microphone quality, and spoken language. Review and correct dictated text in the diary; perfect transcription cannot be guaranteed.
 
 The hidden Drive app data folder is hidden from normal Drive browsing, but it is **not end-to-end encryption**. Google and anyone with access to the user's Google account may access the underlying data. The visible folder is intentionally empty because Google Drive cannot nest visible folders around appDataFolder files.
 
