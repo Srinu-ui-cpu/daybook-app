@@ -1,6 +1,6 @@
 # Daybook
 
-Daybook is a daily notes workspace with a calendar, linked notes, file attachments, search, previous AI chats, voice dictation, multiple Google accounts, and encrypted export/restore. It is built from [p1tasker](https://github.com/Srinu-ui-cpu/p1tasker) as a static React app and is designed for Render Static Sites.
+Daybook is a daily notes workspace with a calendar, linked notes, file attachments, search, previous AI chats, voice dictation, multiple Google accounts, and encrypted export/restore. It is built from [p1tasker](https://github.com/Srinu-ui-cpu/p1tasker) as a static React app and deployed at [daybook-app-s-bb1a.vercel.app](https://daybook-app-s-bb1a.vercel.app).
 
 ## Features
 
@@ -28,11 +28,11 @@ npm run dev
 
 1. Create a Google Cloud project and configure an OAuth consent screen.
 2. Enable the **Google Drive API**.
-3. Create an **OAuth 2.0 Web application** client. Add the deployed site origin (for example, `https://your-site.onrender.com`) to **Authorized JavaScript origins**. Add `http://localhost:5173` for local development.
-4. Configure the scopes `openid`, `userinfo.email`, `userinfo.profile`, `drive.file`, and `drive.appdata` as needed by the consent screen. Add test users while the app is in testing. Google may require verification before broad public access.
+3. Create an **OAuth 2.0 Web application** client. Add the exact deployed site origin, `https://daybook-app-s-bb1a.vercel.app`, to **Authorized JavaScript origins**. Add `http://localhost:5173` for local development. The browser token flow does not use a redirect URI.
+4. Configure the scopes `userinfo.email`, `userinfo.profile`, `drive.file`, and `drive.appdata` as needed by the consent screen. Add test users while the app is in testing. Google may require verification before broad public access. Google Cloud notes that OAuth client changes may take five minutes to a few hours to take effect.
 5. The app defaults to the public Web Client ID supplied for Daybook. To use another client, enter its ID in Daybook Settings or set `VITE_GOOGLE_CLIENT_ID` at build time. The client ID is public; **never put a client secret in this app**.
 
-Daybook requests a short-lived Google access token in the browser. Reconnect when it expires. The token is not put in the Drive workspace or backup.
+Daybook requests a short-lived Google access token in the browser. Reconnect when it expires. The token is not put in the Drive workspace or backup. If Google reports `Error 400: origin_mismatch`, check that the exact browser origin and the Client ID shown in Settings belong to the same OAuth client. Older Daybook releases stored a different Client ID locally; this release ignores that old setting.
 
 ## AI and storage
 
@@ -46,4 +46,4 @@ The hidden Drive app data folder is hidden from normal Drive browsing, but it is
 
 ## Vercel deployment
 
-Import this repository as a Vite project. The build command is `npm run build` and the output directory is `dist`. Add the production site's origin to the Google OAuth client's Authorized JavaScript origins.
+The Vercel project is linked to this repository's `main` branch and deploys on push. The build command is `npm run build` and the output directory is `dist`. Production uses `https://daybook-app-s-bb1a.vercel.app`.
