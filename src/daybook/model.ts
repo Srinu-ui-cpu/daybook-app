@@ -68,6 +68,51 @@ export function cacheKey(accountId: string): string {
   return `daybook:workspace:${accountId}`;
 }
 
+export function workspaceDirtyKey(accountId: string): string {
+  return `daybook:dirty:${accountId}`;
+}
+
+export function isWorkspaceDirty(accountId: string): boolean {
+  try { return localStorage.getItem(workspaceDirtyKey(accountId)) === '1'; }
+  catch { return false; }
+}
+
+export function setWorkspaceDirty(accountId: string, dirty: boolean): void {
+  try {
+    if (dirty) localStorage.setItem(workspaceDirtyKey(accountId), '1');
+    else localStorage.removeItem(workspaceDirtyKey(accountId));
+  } catch { /* Storage may be unavailable; Drive sync still runs. */ }
+}
+
+// A reconnect may follow edits that were cached locally after the Drive token
+// expired. Keep those edits and any newer changes made on another device.
+export function mergeWorkspaces(remote: Workspace, local: Workspace): Workspace {
+  const notes = new Map(remote.notes.map(note => [note.id, note]));
+  for (const note of local.notes) {
+    const other = notes.get(note.id);
+    if (!other) { notes.set(note.id, note); continue; }
+    const newest = note.updatedAt >= other.updatedAt ? note : other;
+    const attachments = new Map(other.attachments.map(file => [file.id, file]));
+    for (const file of note.attachments) attachments.set(file.id, file);
+    notes.set(note.id, { ...newest, attachments: [...attachments.values()] });
+  }
+  const chats = new Map(remote.chats.map(chat => [chat.id, chat]));
+  for (const chat of local.chats) {
+    const other = chats.get(chat.id);
+    if (!other) { chats.set(chat.id, chat); continue; }
+    const newest = chat.updatedAt >= other.updatedAt ? chat : other;
+    const messages = new Map(other.messages.map(message => [message.id, message]));
+    for (const message of chat.messages) messages.set(message.id, message);
+    chats.set(chat.id, { ...newest, messages: [...messages.values()] });
+  }
+  return {
+    version: 1,
+    notes: [...notes.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    chats: [...chats.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 export function loadCached(accountId: string): Workspace {
   try {
     const data = localStorage.getItem(cacheKey(accountId));
@@ -77,12 +122,12 @@ export function loadCached(accountId: string): Workspace {
   }
 }
 
-export function cacheWorkspace(accountId: string, workspace: Workspace): void {
+export function cacheWorkspace(accountId: string, workspace: Workspace): boolean {
   try {
     localStorage.setItem(cacheKey(accountId), JSON.stringify(workspace));
+    return true;
   } catch {
-    // Device cache is optional; Google Drive remains the source of truth.
-    try { localStorage.removeItem(cacheKey(accountId)); } catch { /* storage may be disabled */ }
+    return false;
   }
 }
 

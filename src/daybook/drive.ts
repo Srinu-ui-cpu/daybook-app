@@ -1,13 +1,14 @@
 import { Account, Attachment, Workspace, cacheWorkspace, emptyWorkspace, loadCached } from './model';
 import { createSHA256 } from 'hash-wasm';
 
-type GoogleTokenResponse = { access_token?: string; expires_in?: number; error?: string; error_description?: string };
+type GoogleTokenResponse = { access_token?: string; expires_in?: number; scope?: string; error?: string; error_description?: string };
 
 declare global {
   interface Window {
     google?: {
       accounts: {
         oauth2: {
+          hasGrantedAllScopes(response: GoogleTokenResponse, ...scopes: string[]): boolean;
           initTokenClient(config: {
             client_id: string;
             scope: string;
@@ -63,6 +64,11 @@ export async function connectGoogle(hint?: string): Promise<Account> {
     }
   });
   if (!response.access_token) throw new Error(response.error_description || response.error || 'Google did not grant Drive access.');
+  if (!window.google!.accounts.oauth2.hasGrantedAllScopes(response,
+    'https://www.googleapis.com/auth/drive.file',
+    'https://www.googleapis.com/auth/drive.appdata')) {
+    throw new Error('Daybook needs both Google Drive permissions to save your diary and files. Reconnect and approve both permissions.');
+  }
   const profileResponse = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
     headers: { Authorization: `Bearer ${response.access_token}` },
   });
@@ -133,7 +139,6 @@ export async function loadWorkspace(account: Account): Promise<{ workspace: Work
   if (workspace.version !== 1 || !Array.isArray(workspace.notes) || !Array.isArray(workspace.chats)) {
     throw new Error('The Drive workspace format is unsupported.');
   }
-  cacheWorkspace(account.id, workspace);
   return { workspace, manifestId };
 }
 

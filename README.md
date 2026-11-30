@@ -32,7 +32,11 @@ npm run dev
 4. Configure the scopes `userinfo.email`, `userinfo.profile`, `drive.file`, and `drive.appdata` as needed by the consent screen. Add test users while the app is in testing. Google may require verification before broad public access. Google Cloud notes that OAuth client changes may take five minutes to a few hours to take effect.
 5. The app defaults to the public Web Client ID supplied for Daybook. To use another client, enter its ID in Daybook Settings or set `VITE_GOOGLE_CLIENT_ID` at build time. The client ID is public; **never put a client secret in this app**.
 
-Daybook requests a short-lived Google access token in the browser. Reconnect when it expires. The token is not put in the Drive workspace or backup. If Google reports `Error 400: origin_mismatch`, check that the exact browser origin and the Client ID shown in Settings belong to the same OAuth client. Older Daybook releases stored a different Client ID locally; this release ignores that old setting.
+Daybook requests the profile and both Drive permissions during **Continue with Google & Drive**. It verifies that both Drive permissions were granted before opening a workspace. Google remembers approved scopes for this Client ID. Daybook remembers the last account on this device and offers a one-click reconnect with an account hint.
+
+Google Identity Services' browser token flow does not provide automatic background refresh. Access tokens expire, and Google requires a new user-driven token request. Daybook warns shortly before expiry and offers **Renew Drive access**; ordinary reconnects generally do not ask for the same permissions again. Unsynced diary edits are cached on this device and merged into Drive after reconnect. The access token itself is never stored in the Drive workspace, backup, or browser storage. A server-side authorization-code flow with a securely stored refresh token would be required for unattended refresh while the user is away.
+
+If Google reports `Error 400: origin_mismatch`, check that the exact browser origin and the Client ID shown in Settings belong to the same OAuth client. Older Daybook releases stored a different Client ID locally; this release ignores that old setting.
 
 ## AI and storage
 

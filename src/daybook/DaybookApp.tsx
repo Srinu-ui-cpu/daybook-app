@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { addMonths, eachDayOfInterval, endOfMonth, endOfWeek, format, parseISO, startOfMonth, startOfWeek, subMonths } from 'date-fns';
-import { Account, Attachment, Chat, Note, Workspace, cacheWorkspace, emptyWorkspace, searchWorkspace, todayKey } from './model';
+import { Account, Attachment, Chat, Note, Workspace, cacheWorkspace, emptyWorkspace, isWorkspaceDirty, loadCached, mergeWorkspaces, searchWorkspace, setWorkspaceDirty, todayKey } from './model';
 import { clientId, connectGoogle, downloadFile, ensureFolder, hashFile, loadWorkspace, saveBlob, saveClientId, saveWorkspace, uploadFile } from './drive';
 import { askLibrary, backlinks, extractText, loadProvider, noteLinks, Provider, ProviderSettings, saveProvider } from './ai';
 import { exportBackup, restoreBackup } from './backup';
@@ -9,6 +9,7 @@ import './daybook.css';
 type Page = 'today' | 'diary' | 'chat' | 'search' | 'settings';
 
 const accountListKey = 'daybook:accounts';
+const lastAccountKey = 'daybook:last-account';
 const modelDefaults: Record<Provider, string> = {
   gemini: 'gemini-2.5-flash',
   openai: 'gpt-4o-mini',
@@ -30,6 +31,7 @@ function notifyAccount(account: Account) {
     email: account.email,
     name: account.name,
   }]));
+  localStorage.setItem(lastAccountKey, account.email);
 }
 
 function dateTitle(date: string): string {
@@ -59,6 +61,7 @@ export default function DaybookApp() {
   const [chatId, setChatId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [status, setStatus] = useState('Connect Google Drive');
+  const [now, setNow] = useState(Date.now());
   const [error, setError] = useState('');
   const [provider, setProvider] = useState<ProviderSettings>(loadProvider);
   const [preview, setPreview] = useState<{ file: Attachment; url: string } | null>(null);
@@ -74,6 +77,8 @@ export default function DaybookApp() {
   const workspaceRef = useRef(workspace);
   const voiceNoteId = useRef<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const saveVersion = useRef(0);
+  const syncQueue = useRef<Promise<void>>(Promise.resolve());
   const fileInput = useRef<HTMLInputElement>(null);
 
   const selectedNote = workspace.notes.find(item => item.id === noteId);
@@ -95,23 +100,37 @@ export default function DaybookApp() {
     return () => window.removeEventListener('keydown', keyboard);
   }, []);
 
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
   function commit(next: Workspace) {
     if (!account) return;
+    const version = ++saveVersion.current;
     workspaceRef.current = next;
     setWorkspace(next);
-    cacheWorkspace(account.id, next);
-    setStatus('Saved on this device');
+    const locallySaved = cacheWorkspace(account.id, next);
+    if (locallySaved) setWorkspaceDirty(account.id, true);
+    else setError('Browser storage is full or unavailable. Keep this page open until Google Drive sync succeeds.');
+    setStatus(locallySaved ? 'Saved on this device' : 'Waiting for Google Drive sync');
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(async () => {
-      try {
-        setStatus('Syncing…');
-        const manifestId = await saveWorkspace(account, next);
-        setAccount(current => current?.id === account.id ? { ...current, manifestId } : current);
-        setStatus('Synced to Google Drive');
-      } catch (cause) {
-        setStatus('Reconnect Drive to sync');
-        setError(cause instanceof Error ? cause.message : 'Drive sync failed.');
-      }
+    saveTimer.current = setTimeout(() => {
+      syncQueue.current = syncQueue.current.catch(() => undefined).then(async () => {
+        if (version !== saveVersion.current) return;
+        try {
+          setStatus('Syncing…');
+          const manifestId = await saveWorkspace(account, next);
+          setAccount(current => current?.id === account.id ? { ...current, manifestId } : current);
+          if (version === saveVersion.current) {
+            setWorkspaceDirty(account.id, false);
+            setStatus('Synced to Google Drive');
+          }
+        } catch (cause) {
+          setStatus('Reconnect Drive to sync');
+          setError(cause instanceof Error ? cause.message : 'Drive sync failed.');
+        }
+      });
     }, 700);
   }
 
@@ -119,14 +138,24 @@ export default function DaybookApp() {
     try {
       setError('');
       setStatus('Connecting…');
-      const nextAccount = await connectGoogle(hint);
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      // Open Google's account flow while still inside the click gesture.
+      const [nextAccount] = await Promise.all([connectGoogle(hint), syncQueue.current.catch(() => undefined)]);
       const folderId = await ensureFolder(nextAccount);
+      const pending = isWorkspaceDirty(nextAccount.id) ? loadCached(nextAccount.id) : null;
       const loaded = await loadWorkspace(nextAccount);
-      const ready = { ...nextAccount, folderId, manifestId: loaded.manifestId };
+      const workspace = pending ? mergeWorkspaces(loaded.workspace, pending) : loaded.workspace;
+      const manifestId = pending
+        ? await saveWorkspace({ ...nextAccount, folderId, manifestId: loaded.manifestId }, workspace)
+        : loaded.manifestId;
+      if (pending) setWorkspaceDirty(nextAccount.id, false);
+      const ready = { ...nextAccount, folderId, manifestId };
       notifyAccount(ready);
       setAccount(ready);
-      setWorkspace(loaded.workspace);
-      workspaceRef.current = loaded.workspace;
+      setWorkspace(workspace);
+      workspaceRef.current = workspace;
+      cacheWorkspace(ready.id, workspace);
+      setNow(Date.now());
       setNoteId(null);
       setChatId(null);
       setPage('today');
@@ -432,16 +461,18 @@ export default function DaybookApp() {
         </nav>
         <div className="rail-footer">
           <span>{account?.email || 'Google Drive not connected'}</span>
-          <small>{status}</small>
+          <small>{account && account.expiresAt <= now ? 'Drive session expired — reconnect to sync' : status}</small>
         </div>
       </aside>
       <main className="content">
         {error && <div className="alert" role="alert">{error}<button onClick={() => setError('')}>Close</button></div>}
+        {account && account.expiresAt - now < 5 * 60_000 && <div className="session-banner" role="status"><span>{account.expiresAt <= now ? 'Drive access expired. Your diary edits are saved on this device until you reconnect.' : 'Drive access expires soon. Renew it to keep syncing.'}</span><button className="quiet" onClick={() => connect(account.email)}>Renew Drive access</button></div>}
         {!account && page !== 'settings' && <section className="welcome">
           <p className="eyebrow">Your own daily workspace</p>
           <h1>A place for every day.</h1>
           <p>Write, find, and connect your notes, files, and conversations.</p>
-          <button className="primary" onClick={() => connect()}>Continue with Google</button>
+          <button className="primary" onClick={() => connect(localStorage.getItem(lastAccountKey) || undefined)}>{localStorage.getItem(lastAccountKey) ? `Continue as ${localStorage.getItem(lastAccountKey)}` : 'Continue with Google & Drive'}</button>
+          <p className="hint">Daybook asks for Drive access during sign-in to save your diary and files. Google remembers permissions you approve.</p>
           {!clientId() && <p className="hint">Set your Google OAuth Web Client ID in Settings. Add this site's origin to your Google Cloud authorized JavaScript origins.</p>}
           {knownAccounts().length > 0 && <div className="known-accounts">
             <h3>Reconnect an account</h3>
