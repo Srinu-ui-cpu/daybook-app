@@ -91,6 +91,20 @@ export default async function handler(req, res) {
   if (!settings) return res.status(503).json({ error: 'Server refresh is not configured.' });
 
   try {
+    if (req.method === 'DELETE') {
+      if (req.headers.origin !== ORIGIN || req.headers['x-requested-with'] !== 'XmlHttpRequest') {
+        return res.status(403).json({ error: 'Invalid request origin.' });
+      }
+      const id = req.query?.accountId;
+      if (typeof id !== 'string') return res.status(400).json({ error: 'Missing account ID.' });
+      const name = accountCookie(id);
+      const saved = cookies(req);
+      const cleared = [`${name}=; Path=/api/auth; Max-Age=0; HttpOnly; Secure; SameSite=Strict`];
+      if (saved.daybook_last === id) cleared.push('daybook_last=; Path=/api/auth; Max-Age=0; HttpOnly; Secure; SameSite=Strict');
+      res.setHeader('Set-Cookie', cleared);
+      return res.status(200).json({ removed: true });
+    }
+
     if (req.method === 'POST') {
       if (req.headers.origin !== ORIGIN || req.headers['x-requested-with'] !== 'XmlHttpRequest') {
         return res.status(403).json({ error: 'Invalid request origin.' });

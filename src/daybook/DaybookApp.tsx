@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { addMonths, eachDayOfInterval, endOfMonth, endOfWeek, format, parseISO, startOfMonth, startOfWeek, subMonths } from 'date-fns';
-import { Account, Attachment, Chat, Note, Workspace, cacheWorkspace, emptyWorkspace, isWorkspaceDirty, loadCached, mergeWorkspaces, searchWorkspace, setWorkspaceDirty, todayKey } from './model';
-import { clientId, connectGoogle, connectGoogleCode, downloadFile, ensureFolder, hashFile, loadWorkspace, refreshServerAccount, saveBlob, saveClientId, saveWorkspace, serverAuthStatus, uploadFile } from './drive';
+import { Account, Attachment, Chat, Note, Workspace, cacheKey, cacheWorkspace, emptyWorkspace, isWorkspaceDirty, loadCached, mergeWorkspaces, searchWorkspace, setWorkspaceDirty, todayKey, workspaceDirtyKey } from './model';
+import { clientId, connectGoogle, connectGoogleCode, downloadFile, ensureFolder, forgetServerAccount, hashFile, loadWorkspace, refreshServerAccount, saveBlob, saveWorkspace, serverAuthStatus, uploadFile } from './drive';
 import { askLibrary, backlinks, extractText, loadProvider, noteLinks, Provider, ProviderSettings, saveProvider } from './ai';
 import { exportBackup, restoreBackup } from './backup';
 import './daybook.css';
@@ -39,6 +39,10 @@ function dateTitle(date: string): string {
   return format(parseISO(date), 'EEEE, MMMM d, yyyy');
 }
 
+function TrashIcon() {
+  return <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3.5 5.5h13M7 5.5V3.8h6v1.7m-8 0 .8 11h8.4l.8-11M8 8.5v5.5m4-5.5v5.5" /></svg>;
+}
+
 async function imageThumbnail(file: File): Promise<string | undefined> {
   if (!file.type.startsWith('image/')) return undefined;
   const image = await createImageBitmap(file);
@@ -54,6 +58,7 @@ async function imageThumbnail(file: File): Promise<string | undefined> {
 
 export default function DaybookApp() {
   const [account, setAccount] = useState<Account | null>(null);
+  const [savedAccounts, setSavedAccounts] = useState(knownAccounts);
   const [workspace, setWorkspace] = useState<Workspace>(emptyWorkspace);
   const [page, setPage] = useState<Page>('today');
   const [date, setDate] = useState(todayKey);
@@ -169,25 +174,26 @@ export default function DaybookApp() {
   }
 
   async function finishConnect(nextAccount: Account) {
-      const folderId = await ensureFolder(nextAccount);
-      const pending = isWorkspaceDirty(nextAccount.id) ? loadCached(nextAccount.id) : null;
-      const loaded = await loadWorkspace(nextAccount);
-      const workspace = pending ? mergeWorkspaces(loaded.workspace, pending) : loaded.workspace;
-      const manifestId = pending
-        ? await saveWorkspace({ ...nextAccount, folderId, manifestId: loaded.manifestId }, workspace)
-        : loaded.manifestId;
-      if (pending) setWorkspaceDirty(nextAccount.id, false);
-      const ready = { ...nextAccount, folderId, manifestId };
-      notifyAccount(ready);
-      setAccount(ready);
-      setWorkspace(workspace);
-      workspaceRef.current = workspace;
-      cacheWorkspace(ready.id, workspace);
-      setNow(Date.now());
-      setNoteId(null);
-      setChatId(null);
-      setPage('today');
-      setStatus('Synced to Google Drive');
+    const folderId = await ensureFolder(nextAccount);
+    const pending = isWorkspaceDirty(nextAccount.id) ? loadCached(nextAccount.id) : null;
+    const loaded = await loadWorkspace(nextAccount);
+    const workspace = pending ? mergeWorkspaces(loaded.workspace, pending) : loaded.workspace;
+    const manifestId = pending
+      ? await saveWorkspace({ ...nextAccount, folderId, manifestId: loaded.manifestId }, workspace)
+      : loaded.manifestId;
+    if (pending) setWorkspaceDirty(nextAccount.id, false);
+    const ready = { ...nextAccount, folderId, manifestId };
+    notifyAccount(ready);
+    setSavedAccounts(knownAccounts());
+    setAccount(ready);
+    setWorkspace(workspace);
+    workspaceRef.current = workspace;
+    cacheWorkspace(ready.id, workspace);
+    setNow(Date.now());
+    setNoteId(null);
+    setChatId(null);
+    setPage('today');
+    setStatus('Synced to Google Drive');
   }
 
   async function connect(hint?: string) {
@@ -202,6 +208,55 @@ export default function DaybookApp() {
     } catch (cause) {
       setStatus('Drive connection needed');
       setError(cause instanceof Error ? cause.message : 'Could not connect.');
+    }
+  }
+
+  async function removeAccount(item: { id: string; email: string }) {
+    const dirty = isWorkspaceDirty(item.id);
+    const message = dirty
+      ? `Remove ${item.email} from Daybook on this device? Unsynced local edits for this account will be discarded. Files already in Google Drive stay there.`
+      : `Remove ${item.email} from Daybook on this device? Its Google Drive files and diary remain in Drive.`;
+    if (!window.confirm(message)) return;
+    try {
+      setError('');
+      if (account?.id === item.id) {
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        ++saveVersion.current;
+        await syncQueue.current.catch(() => undefined);
+      }
+      if (serverMode) {
+        const response = await fetch(`/api/auth?accountId=${encodeURIComponent(item.id)}`, {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: { 'X-Requested-With': 'XmlHttpRequest' },
+        });
+        if (!response.ok) throw new Error('Could not remove the saved server session. Try again.');
+      }
+      forgetServerAccount(item.id);
+      localStorage.removeItem(cacheKey(item.id));
+      localStorage.removeItem(workspaceDirtyKey(item.id));
+      const remaining = knownAccounts().filter(saved => saved.id !== item.id);
+      localStorage.setItem(accountListKey, JSON.stringify(remaining));
+      const last = remaining.at(-1);
+      if (last) {
+        localStorage.setItem(lastAccountKey, last.email);
+        localStorage.setItem('daybook:last-account-id', last.id);
+      } else {
+        localStorage.removeItem(lastAccountKey);
+        localStorage.removeItem('daybook:last-account-id');
+      }
+      setSavedAccounts(remaining);
+      if (account?.id === item.id) {
+        setAccount(null);
+        setWorkspace(emptyWorkspace());
+        workspaceRef.current = emptyWorkspace();
+        setNoteId(null);
+        setChatId(null);
+        setPage('today');
+        setStatus('Connect Google Drive');
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not remove this account.');
     }
   }
 
@@ -512,10 +567,9 @@ export default function DaybookApp() {
           <p>Write, find, and connect your notes, files, and conversations.</p>
           <button className="primary" disabled={!authModeReady} onClick={() => connect(localStorage.getItem(lastAccountKey) || undefined)}>{localStorage.getItem(lastAccountKey) ? `Continue as ${localStorage.getItem(lastAccountKey)}` : 'Continue with Google & Drive'}</button>
           <p className="hint">Daybook asks for Drive access during sign-in to save your diary and files. Google remembers permissions you approve.</p>
-          {!clientId() && <p className="hint">Set your Google OAuth Web Client ID in Settings. Add this site's origin to your Google Cloud authorized JavaScript origins.</p>}
-          {knownAccounts().length > 0 && <div className="known-accounts">
+          {savedAccounts.length > 0 && <div className="known-accounts">
             <h3>Reconnect an account</h3>
-            {knownAccounts().map(item => <button key={item.id} onClick={() => connect(item.email)}>{item.email}</button>)}
+            {savedAccounts.map(item => <div className="account-entry" key={item.id}><button className="account-select" onClick={() => connect(item.email)}>{item.email}</button><button className="account-remove" aria-label={`Remove ${item.email} from Daybook`} title={`Remove ${item.email}`} onClick={() => removeAccount(item)}><TrashIcon /></button></div>)}
           </div>}
           <button className="text-button" onClick={() => setPage('settings')}>Google setup and settings</button>
         </section>}
@@ -593,7 +647,7 @@ export default function DaybookApp() {
         {account && page === 'search' && <section><p className="eyebrow">Find anything</p><h1>Search your workspace</h1><input id="global-search" className="search-input" autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Search notes, files, and chats" /><div className="search-results">{results.map(result => <button className="list-row paper-card" key={result.kind + result.id} onClick={() => { if (result.kind === 'note') { setNoteId(result.id); setDate(result.date || todayKey()); setPage('diary'); } else if (result.kind === 'file' && result.attachment) { const parent = workspace.notes.find(note => note.attachments.some(file => file.id === result.attachment?.id)); setNoteId(parent?.id || null); setDate(parent?.date || todayKey()); setPage('diary'); openPreview(result.attachment); } else { setChatId(result.id); setPage('chat'); } }}><span><small>{result.kind} {result.date || ''}</small><strong>{result.label}</strong><em>{result.excerpt}</em></span><span>→</span></button>)}</div></section>}
         {page === 'settings' && <section><p className="eyebrow">Settings</p><h1>Accounts, AI & backup</h1>
           <div className="settings-grid">
-            <article className="paper-card"><h2>Google Drive</h2><p>Connect each account to its own private workspace.</p><label className="field-label" htmlFor="client-id">OAuth Web Client ID</label><input id="client-id" defaultValue={clientId()} placeholder="Google OAuth Web Client ID" onBlur={event => saveClientId(event.target.value)} /><p className="hint">Add this website’s origin in Google Cloud Console. Save the Client ID here, then connect.</p><button className="primary" onClick={() => connect()}>{account ? 'Add Google account' : 'Connect Google'}</button>{knownAccounts().map(item => <button className="list-row" key={item.id} onClick={() => connect(item.email)}>{item.email}<span>{account?.id === item.id ? 'Active' : 'Connect'}</span></button>)}{account?.folderId && <a href={`https://drive.google.com/drive/folders/${account.folderId}`} target="_blank" rel="noreferrer">Open visible Daybook folder ↗</a>}</article>
+            <article className="paper-card"><h2>Google Drive</h2><p>Connect each account to its own private workspace. Your diary and files stay in that account’s Drive.</p><button className="primary" onClick={() => connect()}>{account ? 'Add Google account' : 'Connect Google'}</button>{savedAccounts.map(item => <div className="account-entry" key={item.id}><button className="account-select" onClick={() => connect(item.email)}>{item.email}<span>{account?.id === item.id ? 'Active' : 'Connect'}</span></button><button className="account-remove" aria-label={`Remove ${item.email} from Daybook`} title={`Remove ${item.email}`} onClick={() => removeAccount(item)}><TrashIcon /></button></div>)}{account?.folderId && <a href={`https://drive.google.com/drive/folders/${account.folderId}`} target="_blank" rel="noreferrer">Open visible Daybook folder ↗</a>}<p className="hint">Removing an account here disconnects it from this device. Its Drive data remains available when you connect it again.</p></article>
             <article className="paper-card"><h2>AI provider</h2><p>Your key stays in this browser session.</p><select value={provider.provider} onChange={event => { const next = { provider: event.target.value as Provider, key: '', model: modelDefaults[event.target.value as Provider] }; setProvider(next); saveProvider(next); }}><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="groq">Groq</option></select><label className="field-label" htmlFor="api-key">API key</label><input id="api-key" type="password" value={provider.key} onChange={event => { const next = { ...provider, key: event.target.value }; setProvider(next); saveProvider(next); }} /><label className="field-label" htmlFor="model">Model</label><input id="model" value={provider.model} onChange={event => { const next = { ...provider, model: event.target.value }; setProvider(next); saveProvider(next); }} /><button className="quiet" onClick={() => { const next = { ...provider, key: '' }; setProvider(next); saveProvider(next); }}>Remove key</button></article>
             <article className="paper-card"><h2>Encrypted backup</h2><p>Download your notes, chats, links, and original files. Restore them to the connected account.</p><label className="field-label" htmlFor="passphrase">Backup passphrase</label><input id="passphrase" type="password" value={passphrase} onChange={event => setPassphrase(event.target.value)} /><button className="primary" disabled={!account} onClick={makeBackup}>Download encrypted backup</button><label className="field-label" htmlFor="restore-file">Restore backup file</label><input id="restore-file" type="file" accept=".daybook" onChange={event => setRestoreFile(event.target.files?.[0] || null)} /><button className="quiet" disabled={!account || !restoreFile} onClick={importBackup}>Restore into {account?.email || 'connected account'}</button></article>
           </div>

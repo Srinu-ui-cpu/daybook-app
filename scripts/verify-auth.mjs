@@ -69,7 +69,13 @@ try {
   assert.equal(res.statusCode, 200);
   assert.equal(res.body.account.token, 'renewed-token');
   assert.ok(!JSON.stringify(res.body).includes('private-refresh-token'));
-  console.log('OAuth code exchange, encrypted session, background refresh, and origin checks passed');
+
+  res = response();
+  await handler({ method: 'DELETE', query: { accountId: '1234567890' }, headers: { origin, 'x-requested-with': 'XmlHttpRequest', cookie: cookieHeader } }, res);
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.body.removed, true);
+  assert.ok(res.headers['Set-Cookie'].some(item => item.includes('daybook_refresh_1234567890=;') && item.includes('Max-Age=0')));
+  console.log('OAuth exchange, encrypted session, refresh, account removal, and origin checks passed');
 } finally {
   globalThis.fetch = originalFetch;
   if (originalSecret === undefined) delete process.env.GOOGLE_CLIENT_SECRET;

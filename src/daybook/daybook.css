@@ -102,7 +102,13 @@ button { cursor: pointer; }
 .welcome > p:not(.eyebrow) { color: #617367; font-size: 18px; }
 .welcome .hint { font-size: 13px !important; }
 .known-accounts { margin-top: 28px; display: grid; gap: 8px; }
-.known-accounts button { border: 1px solid #d3dfd2; background: white; color: #315b43; border-radius: 8px; padding: 10px 14px; text-align: left; }
+.account-entry { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.account-select { flex: 1; min-width: 0; display: flex; justify-content: space-between; align-items: center; gap: 8px; border: 1px solid #d3dfd2; background: white; color: #315b43; border-radius: 8px; padding: 10px 14px; text-align: left; overflow-wrap: anywhere; }
+.account-select:hover { background: #f1f6ef; }
+.account-select span { color: #6d826f; font-size: 12px; }
+.account-remove { width: 34px; height: 34px; flex: 0 0 34px; display: grid; place-items: center; border: 1px solid #e8d5cf; border-radius: 8px; background: #fff9f6; color: #9d5141; }
+.account-remove:hover { background: #fce9e4; }
+.account-remove:focus-visible, .account-select:focus-visible { outline: 2px solid #265d4b; outline-offset: 2px; }
 .alert { display: flex; justify-content: space-between; gap: 12px; background: #fff1ed; border: 1px solid #efc7b9; color: #9b3e29; padding: 12px 16px; border-radius: 8px; margin-bottom: 22px; }
 .alert button { border: 0; color: inherit; background: none; font-weight: 700; }
 .session-banner { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; background: #f0f5e9; border: 1px solid #cadac2; color: #315642; padding: 10px 14px; border-radius: 8px; margin-bottom: 22px; font-size: 13px; }

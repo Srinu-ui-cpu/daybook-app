@@ -95,15 +95,12 @@ export async function connectGoogleCode(hint?: string): Promise<Account> {
 }
 
 export function clientId(): string {
-  // The previous storage key may contain a client ID from before Daybook's
-  // production OAuth client was configured. Do not let it shadow the new ID.
-  return localStorage.getItem('daybook:google-client-id-v2')
-    || import.meta.env.VITE_GOOGLE_CLIENT_ID
+  return import.meta.env.VITE_GOOGLE_CLIENT_ID
     || '616794995226-o8q3jcfitfm9eec43d2inbj0q4q3i1v2.apps.googleusercontent.com';
 }
 
-export function saveClientId(id: string): void {
-  localStorage.setItem('daybook:google-client-id-v2', id.trim());
+export function forgetServerAccount(id: string): void {
+  serverTokens.delete(id);
 }
 
 export async function connectGoogle(hint?: string): Promise<Account> {

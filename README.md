@@ -9,7 +9,7 @@ Daybook is a daily notes workspace with a calendar, linked notes, file attachmen
 - Small attachment cards with image thumbnails, an in-app preview, and a direct download button
 - SHA-256 file deduplication: attaching the same bytes again reuses the existing Drive file
 - One retrieval layer for Gemini, OpenAI, and Groq BYOK chat, with links to retrieved sources and AI actions inside the diary
-- Google sign-in and Drive access; account switching keeps each account's workspace separate
+- Google sign-in and Drive access; account switching keeps each account's workspace separate, and a trash icon removes a saved connection from this device without deleting Drive data
 - A visible, empty `Daybook` folder in My Drive; notes, chats, and attached originals are stored in Google's hidden `appDataFolder`
 - Encrypted `.daybook` export containing notes, chats, and original files; restore uploads originals to a different connected Google account
 - Browser speech dictation with language selection, automatic insertion of final phrases, and editable text for corrections
@@ -30,7 +30,7 @@ npm run dev
 2. Enable the **Google Drive API**.
 3. Create an **OAuth 2.0 Web application** client. Add the exact deployed site origin, `https://daybook-app-s-bb1a.vercel.app`, to **Authorized JavaScript origins**. Add `http://localhost:5173` for local development. The browser token flow does not use a redirect URI.
 4. Configure the scopes `userinfo.email`, `userinfo.profile`, `drive.file`, and `drive.appdata` as needed by the consent screen. Add test users while the app is in testing. Google may require verification before broad public access. Google Cloud notes that OAuth client changes may take five minutes to a few hours to take effect.
-5. The app defaults to the public Web Client ID supplied for Daybook. To use another client, enter its ID in Daybook Settings or set `VITE_GOOGLE_CLIENT_ID` at build time. The client ID is public; **never put a client secret in this app**.
+5. The app defaults to the public Web Client ID supplied for Daybook. Forks can use another client with `VITE_GOOGLE_CLIENT_ID` at build time. The Client ID is not displayed in production settings, but OAuth Client IDs are public identifiers embedded in browser code. **Never put a client secret in a `VITE_*` variable or the browser app.**
 
 Daybook requests the profile and both Drive permissions during **Continue with Google & Drive**. It verifies that both Drive permissions were granted before opening a workspace. Google remembers approved scopes for this Client ID. Daybook remembers the last account on this device and offers a one-click reconnect with an account hint.
 
@@ -40,7 +40,7 @@ Daybook also includes an optional Vercel authorization-code endpoint at `/api/au
 
 `DAYBOOK_SESSION_KEY` must be 32 random bytes encoded as base64url. Generate and store it as a sensitive Vercel production environment variable; never commit or share its value. Add the existing OAuth Web Client's secret as `GOOGLE_CLIENT_SECRET`, also sensitive and production-only. The popup code flow uses the existing authorized JavaScript origin `https://daybook-app-s-bb1a.vercel.app`; it does not require a new redirect URI. Redeploy after setting both variables. Never put either secret in `VITE_*` or browser storage.
 
-If Google reports `Error 400: origin_mismatch`, check that the exact browser origin and the Client ID shown in Settings belong to the same OAuth client. Older Daybook releases stored a different Client ID locally; this release ignores that old setting.
+If Google reports `Error 400: origin_mismatch`, check that the exact browser origin and the Client ID built into the site belong to the same OAuth client. Older Daybook releases stored a different Client ID locally; this release ignores that old setting.
 
 ## AI and storage
 
