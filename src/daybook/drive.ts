@@ -1,4 +1,4 @@
-import { Account, Attachment, Workspace, cacheWorkspace, emptyWorkspace, loadCached } from './model';
+import { Account, Attachment, Workspace, cacheWorkspace, emptyWorkspace, loadCached, normalizeWorkspace } from './model';
 import { createSHA256 } from 'hash-wasm';
 
 type GoogleTokenResponse = { access_token?: string; expires_in?: number; scope?: string; error?: string; error_description?: string };
@@ -105,7 +105,6 @@ export function forgetServerAccount(id: string): void {
 
 export async function connectGoogle(hint?: string): Promise<Account> {
   const id = clientId();
-  if (!id) throw new Error('Add a Google OAuth Web Client ID in Settings first.');
   if (!window.google?.accounts?.oauth2) throw new Error('Google sign-in is still loading. Try again.');
   const response = await new Promise<GoogleTokenResponse>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('Google sign-in timed out. Allow popups and try again in a regular browser.')), 60_000);
@@ -215,7 +214,7 @@ export async function loadWorkspace(account: Account): Promise<{ workspace: Work
   if (workspace.version !== 1 || !Array.isArray(workspace.notes) || !Array.isArray(workspace.chats)) {
     throw new Error('The Drive workspace format is unsupported.');
   }
-  return { workspace, manifestId };
+  return { workspace: normalizeWorkspace(workspace), manifestId };
 }
 
 export async function saveWorkspace(account: Account, workspace: Workspace): Promise<string> {
@@ -252,7 +251,7 @@ export async function hashFile(file: Blob): Promise<string> {
   return hasher.digest('hex') as string;
 }
 
-async function uploadLargeFile(account: Account, file: File, metadata: Record<string, unknown>): Promise<string> {
+async function uploadLargeFile(account: Account, file: File, metadata: Record<string, unknown>, onProgress?: (loaded: number, total: number) => void): Promise<string> {
   const initial = await request(account, `${UPLOAD}?uploadType=resumable&fields=id`, {
     method: 'POST',
     headers: {
@@ -288,20 +287,23 @@ async function uploadLargeFile(account: Account, file: File, metadata: Record<st
       if (status.status !== 308) throw new Error(`Google Drive upload interrupted (${status.status}).`);
       const range = status.headers.get('Range')?.match(/-(\d+)$/);
       offset = range ? Number(range[1]) + 1 : 0;
+      onProgress?.(offset, file.size);
       continue;
     }
     if (response.status === 308) {
       const range = response.headers.get('Range')?.match(/-(\d+)$/);
       offset = range ? Number(range[1]) + 1 : end;
+      onProgress?.(offset, file.size);
       continue;
     }
     if (!response.ok) throw new Error(`Google Drive upload failed (${response.status}): ${(await response.text()).slice(0, 180)}`);
+    onProgress?.(file.size, file.size);
     return (await response.json()).id;
   }
   throw new Error('Google Drive upload ended before the file was confirmed.');
 }
 
-export async function uploadFile(account: Account, file: File, hash: string): Promise<Attachment> {
+export async function uploadFile(account: Account, file: File, hash: string, onProgress?: (loaded: number, total: number) => void): Promise<Attachment> {
   const metadata = {
     name: `daybook-file-${hash}`,
     parents: ['appDataFolder'],
@@ -309,7 +311,7 @@ export async function uploadFile(account: Account, file: File, hash: string): Pr
   };
   let driveId: string;
   if (file.size > 5_000_000) {
-    driveId = await uploadLargeFile(account, file, metadata);
+    driveId = await uploadLargeFile(account, file, metadata, onProgress);
   } else {
     const { body, contentType } = multipart(metadata, file);
     const response = await request(account, `${UPLOAD}?uploadType=multipart&fields=id`, {
@@ -318,6 +320,7 @@ export async function uploadFile(account: Account, file: File, hash: string): Pr
       body,
     });
     driveId = (await response.json()).id;
+    onProgress?.(file.size, file.size);
   }
   return {
     id: crypto.randomUUID(),
@@ -330,9 +333,21 @@ export async function uploadFile(account: Account, file: File, hash: string): Pr
   };
 }
 
-export async function downloadFile(account: Account, attachment: Attachment): Promise<Blob> {
+export async function downloadFile(account: Account, attachment: Attachment, onProgress?: (loaded: number, total: number) => void): Promise<Blob> {
   const response = await request(account, `${API}/${attachment.driveId}?alt=media`);
-  return response.blob();
+  if (!onProgress || !response.body) return response.blob();
+  const reader = response.body.getReader();
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  const total = Number(response.headers.get('Content-Length')) || attachment.size;
+  let loaded = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value.slice() as Uint8Array<ArrayBuffer>);
+    loaded += value.byteLength;
+    onProgress(loaded, total);
+  }
+  return new Blob(chunks, { type: attachment.mime });
 }
 
 export function saveBlob(blob: Blob, name: string): void {

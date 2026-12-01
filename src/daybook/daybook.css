@@ -125,3 +125,66 @@ button { cursor: pointer; }
 .preview-knowledge textarea { width: 100%; min-height: 54px; max-height: 130px; resize: vertical; border: 1px solid #d8e0d7; border-radius: 8px; padding: 8px; }
 @media (max-width: 920px) { .rail { width: 74px; flex-basis: 74px; } .brand { font-size: 0; padding: 4px 0 30px; text-align: center; } .brand::first-letter { font-size: 30px; } .rail nav button { font-size: 0; text-align: center; padding: 11px 0; } .rail nav button span { font-size: 20px; width: auto; } .rail-footer { font-size: 0; } .rail-footer small { font-size: 10px; } .diary-grid { grid-template-columns: 1fr; } .calendar { max-width: 350px; } }
 @media (max-width: 650px) { .daybook { display: block; padding-bottom: 66px; } .rail { position: fixed; inset: auto 0 0; z-index: 10; width: 100%; min-height: 0; height: 64px; flex-direction: row; align-items: center; padding: 4px; } .brand, .rail-footer { display: none; } .rail nav { width: 100%; display: flex; justify-content: space-around; } .rail nav button { width: auto; min-width: 58px; } .content { padding: 28px 16px 45px; } .dashboard-grid, .settings-grid, .chat-page { grid-template-columns: 1fr; } .dashboard-grid .paper-card:first-child, .settings-grid article:last-child { grid-column: auto; } .chat-page { min-height: 0; } .chat-list { max-height: 170px; overflow-y: auto; } .chat-main { min-height: 60vh; } .heading-row { align-items: center; } .preview-backdrop { padding: 0; } .preview-dialog { height: 100vh; border-radius: 0; } }
+
+.marketing { max-width: 1220px; }
+.marketing-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(330px, .8fr); gap: clamp(24px, 5vw, 80px); align-items: center; min-height: 520px; }
+.marketing-hero h1 { font-size: clamp(46px, 6vw, 78px); max-width: 720px; margin-bottom: 20px; }
+.marketing-hero p:not(.eyebrow) { color: #536659; font-size: 18px; max-width: 570px; }
+.marketing-hero .hint { font-size: 12px !important; margin-top: 14px; }
+.marketing-hero .primary { padding: 15px 24px; font-size: 15px; margin-top: 12px; }
+.marketing-preview { background: #e7eee5; border: 1px solid #d2dfd3; border-radius: 22px; min-height: 375px; padding: 26px; box-shadow: 0 30px 60px #315a3422; transform: rotate(2deg); }
+.preview-mini-header { font-weight: 700; color: #315f49; border-bottom: 1px solid #cbdacc; padding-bottom: 18px; }
+.preview-mini-header span { display: block; color: #809383; font-size: 11px; font-weight: 500; margin-top: 4px; }
+.marketing-preview h3 { font: 600 27px Georgia,serif; margin: 26px 0 20px; }
+.preview-mini-stat { display: flex; align-items: baseline; gap: 12px; color: #53705b; }
+.preview-mini-stat strong { color: #255b4b; font: 600 54px Georgia,serif; }
+.preview-mini-task,.preview-mini-note { background: #fffefa; border-radius: 9px; padding: 12px 14px; margin-top: 10px; color: #3a5b46; box-shadow: 0 2px 10px #315a3410; }
+.preview-mini-note { font: italic 16px Georgia,serif; color: #798874; }
+.marketing-features { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px; margin: 35px 0; }
+.marketing-features article { background: #fffefa; border: 1px solid #e3e8df; border-radius: 15px; padding: 28px; }
+.marketing-features article span { color: #9b8057; font-size: 11px; letter-spacing: .12em; text-transform: uppercase; font-weight: 700; }
+.marketing-features article h2 { margin: 12px 0 6px; }
+.marketing-features article p { color: #657468; margin-bottom: 0; }
+.marketing-trust { background: #e8f0e7; padding: 25px 30px; border-radius: 14px; color: #315542; margin: 30px 0; }
+.marketing-trust p { max-width: 880px; margin-bottom: 0; }
+.dashboard-subtitle { color: #718173; margin-top: -10px; }
+.metric-row { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 14px; margin: 28px 0; }
+.metric-row article { display: grid; gap: 4px; background: #fffefa; border: 1px solid #e5e6df; border-radius: 12px; padding: 18px 20px; }
+.metric-row strong { color: #275b45; font: 600 34px Georgia,serif; }
+.metric-row span { color: #728174; font-size: 12px; }
+.dashboard-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.card-heading { display: flex; justify-content: space-between; align-items: start; }
+.card-heading h2 { margin: 0 0 12px; }
+.card-heading .text-button { padding: 0; }
+.task-form { display: grid; grid-template-columns: 2fr 1fr 1fr 1.4fr auto; align-items: end; gap: 12px; margin: 25px 0; }
+.task-form label { display: grid; gap: 7px; font-size: 12px; color: #536e59; font-weight: 700; }
+.task-form input { min-width: 0; width: 100%; border: 1px solid #d8e0d7; background: #fff; border-radius: 8px; padding: 11px; color: #263b2f; }
+.task-sections,.insight-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 20px; }
+.task-row { display: flex; align-items: center; gap: 12px; padding: 13px 0; border-top: 1px solid #edf0e9; color: #314b39; }
+.task-row input { accent-color: #265d4b; width: 18px; height: 18px; flex: 0 0 18px; }
+.task-row span { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.task-row small { color: #849185; font-size: 11px; }
+.task-row.done strong { text-decoration: line-through; color: #8c978c; }
+.task-delete { color: #a06459; background: transparent; border: 0; padding: 6px; }
+.completed-heading { margin-top: 30px !important; }
+.label-progress { display: grid; grid-template-columns: 90px 1fr 45px; gap: 10px; align-items: center; margin: 13px 0; font-size: 13px; text-transform: capitalize; }
+.label-progress progress,.transfer progress { width: 100%; accent-color: #2e7555; }
+.insight-response { white-space: pre-wrap; border-top: 1px solid #e4e9e2; padding-top: 15px; }
+.entry-blocks { min-height: 340px; }
+.entry-blocks textarea { display: block; width: 100%; min-height: 56px; resize: vertical; border: 0; outline: 0; background: transparent; line-height: 1.85; font-size: 16px; color: #29362c; }
+.entry-blocks textarea:only-child { min-height: 340px; }
+.inline-attachment { margin: 10px 0; max-width: min(100%, 350px); }
+.transfer { position: sticky; top: 10px; z-index: 12; display: grid; gap: 8px; background: #eaf4ea; border: 1px solid #bed7be; color: #28563c; border-radius: 10px; padding: 12px 15px; margin-bottom: 15px; box-shadow: 0 5px 22px #315a341a; }
+.transfer > div { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 12px; }
+.toast { position: fixed; right: 25px; bottom: 25px; z-index: 40; display: flex; gap: 15px; align-items: center; max-width: 380px; background: #275e49; color: white; border-radius: 10px; padding: 13px 17px; box-shadow: 0 14px 38px #12372155; font-size: 13px; }
+.toast button { background: transparent; border: 0; color: inherit; font-size: 20px; }
+.model-chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 160px; overflow: auto; }
+.model-chips button { border: 1px solid #d2e1d3; background: #f4f9f2; color: #315843; padding: 6px 8px; border-radius: 6px; font-size: 11px; }
+.model-chips button.active { background: #295e49; color: white; }
+.global-search { display: flex; align-items: center; gap: 10px; max-width: 570px; margin: -12px 0 30px; background: #fffefa; border: 1px solid #e1e7dc; border-radius: 10px; padding: 0 13px; color: #72907c; }
+.global-search input { flex: 1; min-width: 0; border: 0; background: transparent; padding: 12px 0; outline: 0; color: #294534; }
+.global-search:focus-within { border-color: #5a9470; box-shadow: 0 0 0 3px #5a947026; }
+.global-search kbd { background: #f1f4ed; border: 1px solid #e4e9e0; border-radius: 5px; padding: 3px 6px; font-size: 10px; white-space: nowrap; }
+@media (max-width: 1100px) { .task-form { grid-template-columns: repeat(2,minmax(0,1fr)); } .task-form .primary { justify-self: start; } }
+@media (max-width: 900px) { .marketing-hero { grid-template-columns: 1fr; padding: 30px 0; } .marketing-preview { max-width: 500px; transform: none; } }
+@media (max-width: 650px) { .rail nav { overflow-x: auto; justify-content: flex-start; } .rail nav button { min-width: 58px; } .metric-row,.marketing-features,.task-sections,.insight-grid { grid-template-columns: repeat(2,minmax(0,1fr)); } .task-form { grid-template-columns: 1fr; } .task-sections,.insight-grid,.marketing-features { grid-template-columns: 1fr; } .toast { bottom: 80px; left: 16px; right: 16px; } }

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { addMonths, eachDayOfInterval, endOfMonth, endOfWeek, format, parseISO, startOfMonth, startOfWeek, subMonths } from 'date-fns';
-import { Account, Attachment, Chat, Note, Workspace, cacheKey, cacheWorkspace, emptyWorkspace, isWorkspaceDirty, loadCached, mergeWorkspaces, searchWorkspace, setWorkspaceDirty, todayKey, workspaceDirtyKey } from './model';
+import { Account, Attachment, Chat, Note, Task, Workspace, cacheKey, cacheWorkspace, emptyWorkspace, isWorkspaceDirty, loadCached, mergeWorkspaces, searchWorkspace, setWorkspaceDirty, todayKey, workspaceDirtyKey } from './model';
 import { clientId, connectGoogle, connectGoogleCode, downloadFile, ensureFolder, forgetServerAccount, hashFile, loadWorkspace, refreshServerAccount, saveBlob, saveWorkspace, serverAuthStatus, uploadFile } from './drive';
-import { askLibrary, backlinks, extractText, loadProvider, noteLinks, Provider, ProviderSettings, saveProvider } from './ai';
+import { askLibrary, backlinks, extractText, loadProvider, noteLinks, Provider, ProviderSettings, providerForKey, saveProvider, transcribeAudio } from './ai';
 import { exportBackup, restoreBackup } from './backup';
+import { carriedTasks, insertAttachment, splitEntry, updateEntryPart, weekStats } from './features';
 import './daybook.css';
 
-type Page = 'today' | 'diary' | 'chat' | 'search' | 'settings';
+type Page = 'today' | 'tasks' | 'insights' | 'diary' | 'chat' | 'search' | 'settings';
 
 const accountListKey = 'daybook:accounts';
 const lastAccountKey = 'daybook:last-account';
@@ -72,16 +73,31 @@ export default function DaybookApp() {
   const [authModeReady, setAuthModeReady] = useState(false);
   const [error, setError] = useState('');
   const [provider, setProvider] = useState<ProviderSettings>(loadProvider);
-  const [preview, setPreview] = useState<{ file: Attachment; url: string } | null>(null);
+  const [preview, setPreview] = useState<{ file: Attachment; url: string; blob: Blob } | null>(null);
   const [diaryAIResponse, setDiaryAIResponse] = useState('');
   const [passphrase, setPassphrase] = useState('');
   const [restoreFile, setRestoreFile] = useState<File | null>(null);
   const [language, setLanguage] = useState('en-IN');
   const [customLanguage, setCustomLanguage] = useState('');
   const [listening, setListening] = useState(false);
+  const [voiceBusy, setVoiceBusy] = useState(false);
+  const [voiceMode, setVoiceMode] = useState<'browser' | 'ai'>('browser');
   const [voiceDraft, setVoiceDraft] = useState('');
+  const [transfer, setTransfer] = useState<{ kind: string; name: string; loaded?: number; total?: number } | null>(null);
+  const [toast, setToast] = useState('');
+  const [taskTitle, setTaskTitle] = useState('');
+  const [taskDate, setTaskDate] = useState(todayKey);
+  const [taskLabel, setTaskLabel] = useState('work');
+  const [taskReminder, setTaskReminder] = useState('');
+  const [insight, setInsight] = useState('');
+  const [models, setModels] = useState<string[]>([]);
+  const [modelStatus, setModelStatus] = useState('');
   const [linkTitle, setLinkTitle] = useState('');
   const recognition = useRef<{ stop(): void } | null>(null);
+  const recorder = useRef<MediaRecorder | null>(null);
+  const recordingChunks = useRef<Blob[]>([]);
+  const editCursor = useRef<number | null>(null);
+  const notifiedReminders = useRef(new Set<string>());
   const workspaceRef = useRef(workspace);
   const voiceNoteId = useRef<string | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -95,6 +111,26 @@ export default function DaybookApp() {
   const activeChat = workspace.chats.find(item => item.id === chatId) || workspace.chats[0];
   const results = useMemo(() => searchWorkspace(workspace, query), [workspace, query]);
   const recentNotes = [...workspace.notes].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 5);
+  const dueTasks = carriedTasks(workspace.tasks || [], todayKey());
+  const stats = weekStats(workspace.tasks || [], todayKey());
+
+  useEffect(() => { editCursor.current = null; }, [activeNote?.id]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(''), 5000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    for (const task of workspace.tasks || []) {
+      if (!task.reminderAt || task.completedAt || notifiedReminders.current.has(task.id)) continue;
+      if (new Date(task.reminderAt).getTime() > now || now - new Date(task.reminderAt).getTime() > 24 * 60 * 60_000) continue;
+      notifiedReminders.current.add(task.id);
+      setToast(`Reminder: ${task.title}`);
+      if ('Notification' in window && Notification.permission === 'granted') new Notification(`Daybook reminder: ${task.title}`, { body: task.label });
+    }
+  }, [workspace.tasks, now]);
 
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
@@ -266,6 +302,60 @@ export default function DaybookApp() {
     setPage('diary');
   }
 
+  function addTask(event: React.FormEvent) {
+    event.preventDefault();
+    if (!taskTitle.trim()) return;
+    const updatedAt = new Date().toISOString();
+    const task: Task = { id: crypto.randomUUID(), title: taskTitle.trim(), date: taskDate, label: taskLabel.trim() || 'personal', createdAt: updatedAt, updatedAt,
+      reminderAt: taskReminder ? new Date(taskReminder).toISOString() : undefined };
+    const current = workspaceRef.current;
+    commit({ ...current, tasks: [task, ...(current.tasks || [])], updatedAt });
+    setTaskTitle('');
+    setTaskReminder('');
+    setToast('Task added');
+    if (task.reminderAt && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+  }
+
+  function updateTask(id: string, changes: Partial<Task>) {
+    const current = workspaceRef.current;
+    const updatedAt = new Date().toISOString();
+    commit({ ...current, tasks: (current.tasks || []).map(task => task.id === id ? { ...task, ...changes, updatedAt } : task), updatedAt });
+  }
+
+  async function generateInsight() {
+    const today = todayKey();
+    const recent = (workspace.tasks || []).filter(task => task.date >= format(startOfWeek(new Date(), { weekStartsOn: 1 }), 'yyyy-MM-dd') && task.date <= today);
+    const question = `Give a brief weekly review using these exact task facts. Planned this week: ${stats.planned}; completed this week: ${stats.completed}; carried from earlier: ${stats.carried}. Tasks: ${recent.map(task => `${task.title} (${task.label}, ${task.completedAt ? 'done' : 'open'})`).join('; ') || 'none'}. Mention patterns and suggest two realistic next steps. Do not invent results.`;
+    const chat: Chat = { id: crypto.randomUUID(), title: 'Weekly insights', messages: [], updatedAt: new Date().toISOString() };
+    try {
+      setInsight('Reviewing your week…');
+      const reply = await askLibrary(workspaceRef.current, chat, question, provider);
+      setInsight(reply.answer);
+    } catch (cause) {
+      setInsight('');
+      setError(cause instanceof Error ? cause.message : 'Could not generate insights.');
+    }
+  }
+
+  async function discoverModels(settings: ProviderSettings) {
+    if (!settings.key.trim()) { setModels([]); setModelStatus('Add a key to load models available to this account.'); return; }
+    setModelStatus('Checking provider and loading models…');
+    try {
+      const url = settings.provider === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000' : settings.provider === 'groq' ? 'https://api.groq.com/openai/v1/models' : 'https://api.openai.com/v1/models';
+      const response = await fetch(url, { headers: settings.provider === 'gemini' ? { 'x-goog-api-key': settings.key } : { Authorization: `Bearer ${settings.key}` } });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error?.message || 'The provider rejected this key.');
+      const list: string[] = settings.provider === 'gemini'
+        ? (data.models || []).filter((item: { supportedGenerationMethods?: string[]; name: string }) => item.supportedGenerationMethods?.includes('generateContent') && item.name.startsWith('models/gemini-')).map((item: { name: string }) => item.name.replace('models/', ''))
+        : (data.data || []).filter((item: { id: string }) => settings.provider === 'groq' ? !/whisper|orpheus|guard|tts|embed|vision/i.test(item.id) : /^gpt-|^o\d|^chatgpt-/i.test(item.id)).map((item: { id: string }) => item.id);
+      setModels([...new Set(list)].sort());
+      setModelStatus(`${list.length} models returned by ${settings.provider}. Gemini 2.5 Flash and Flash-Lite have documented free tiers; Groq free-plan access depends on your account. OpenAI API models are generally billed.`);
+    } catch (cause) {
+      setModels([]);
+      setModelStatus(cause instanceof Error ? cause.message : 'Could not list models.');
+    }
+  }
+
   function createNote() {
     const note: Note = {
       id: crypto.randomUUID(),
@@ -340,17 +430,20 @@ export default function DaybookApp() {
 
   async function attachFiles(files: FileList | null) {
     if (!account || !files?.length) return;
+    const totalFiles = files.length;
     try {
       setError('');
       let note = activeNote || createNote();
+      let insertion = editCursor.current ?? note.body.length;
       const existing = new Map(workspace.notes.flatMap(item => item.attachments).map(file => [file.hash, file]));
-      for (const file of Array.from(files)) {
+      for (const [index, file] of Array.from(files).entries()) {
+        setTransfer({ kind: `Preparing ${index + 1} of ${totalFiles}`, name: file.name, loaded: 0, total: file.size });
         setStatus(`Adding ${file.name}…`);
         const hash = await hashFile(file);
         const found = existing.get(hash);
         const attachment = found
           ? { ...found, id: crypto.randomUUID(), name: file.name }
-          : await uploadFile(account, file, hash);
+          : await uploadFile(account, file, hash, (loaded, total) => setTransfer({ kind: `Uploading ${index + 1} of ${totalFiles}`, name: file.name, loaded, total }));
         if (!found) {
           attachment.thumbnail = await imageThumbnail(file).catch(() => undefined);
           try {
@@ -362,17 +455,22 @@ export default function DaybookApp() {
           existing.set(hash, attachment);
         }
         note = { ...note, attachments: [...note.attachments, attachment], updatedAt: new Date().toISOString() };
+        const current = workspaceRef.current;
+        const latest = current.notes.find(item => item.id === note.id) || note;
+        insertion = editCursor.current ?? insertion;
+        const body = insertAttachment(latest.body, attachment.id, insertion);
+        insertion += `{{daybook-file:${attachment.id}}}`.length;
+        editCursor.current = insertion;
+        const updatedAt = new Date().toISOString();
+        note = { ...latest, attachments: [...latest.attachments.filter(item => item.id !== attachment.id), attachment], body, updatedAt };
+        commit({ ...current, notes: current.notes.some(item => item.id === note.id) ? current.notes.map(item => item.id === note.id ? note : item) : [note, ...current.notes], updatedAt });
+        setToast(found ? `${file.name} linked from existing Drive file` : `${file.name} attached`);
       }
-      const current = workspaceRef.current;
-      const latestNote = current.notes.find(item => item.id === note.id);
-      const merged = { ...note, body: latestNote?.body || note.body, attachments: [...(latestNote?.attachments || []), ...note.attachments.filter(item => !latestNote?.attachments.some(existingFile => existingFile.id === item.id))] };
-      const latest = current.notes.some(item => item.id === note.id)
-        ? current.notes.map(item => item.id === note.id ? merged : item)
-        : [merged, ...current.notes];
-      commit({ ...current, notes: latest, updatedAt: note.updatedAt });
+      editCursor.current = insertion;
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Upload failed.');
     }
+    setTransfer(null);
     if (fileInput.current) fileInput.current.value = '';
   }
 
@@ -381,20 +479,27 @@ export default function DaybookApp() {
     try {
       setError('');
       if (preview) URL.revokeObjectURL(preview.url);
-      const blob = await downloadFile(account, file);
-      setPreview({ file, url: URL.createObjectURL(blob) });
+      setTransfer({ kind: 'Opening preview', name: file.name, loaded: 0, total: file.size });
+      const blob = await downloadFile(account, file, (loaded, total) => setTransfer({ kind: 'Opening preview', name: file.name, loaded, total }));
+      setPreview({ file, url: URL.createObjectURL(blob), blob });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not preview file.');
     }
+    setTransfer(null);
   }
 
   async function downloadAttachment(file: Attachment) {
     if (!account) return;
     try {
-      saveBlob(await downloadFile(account, file), file.name);
+      const cached = preview?.file.id === file.id ? preview.blob : null;
+      if (!cached) setTransfer({ kind: 'Downloading', name: file.name, loaded: 0, total: file.size });
+      setToast(`Downloading ${file.name}…`);
+      saveBlob(cached || await downloadFile(account, file, (loaded, total) => setTransfer({ kind: 'Downloading', name: file.name, loaded, total })), file.name);
+      setToast(`${file.name} is ready to save`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not download file.');
     }
+    setTransfer(null);
   }
 
   function describeAttachment(file: Attachment, description: string) {
@@ -434,18 +539,46 @@ export default function DaybookApp() {
     }
   }
 
-  function startVoice() {
+  async function startVoice() {
     const SpeechRecognition = (window as unknown as {
       SpeechRecognition?: new () => any;
       webkitSpeechRecognition?: new () => any;
     }).SpeechRecognition || (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      setError('Voice typing is unavailable in this browser.');
+    const target = activeNote || createNote();
+    voiceNoteId.current = target.id;
+    setError('');
+    if (voiceMode === 'ai' || !SpeechRecognition) {
+      if (!provider.key.trim()) { setError('Add an AI API key in Settings to transcribe speech in this browser.'); return; }
+      if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { setError('Microphone recording is unavailable in this browser.'); return; }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const format = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm'].find(type => MediaRecorder.isTypeSupported(type));
+        const service = new MediaRecorder(stream, format ? { mimeType: format } : undefined);
+        recordingChunks.current = [];
+        service.ondataavailable = event => { if (event.data.size) recordingChunks.current.push(event.data); };
+        service.onstop = async () => {
+          stream.getTracks().forEach(track => track.stop());
+          setListening(false);
+          setVoiceBusy(true);
+          try {
+            const blob = new Blob(recordingChunks.current, { type: service.mimeType || 'audio/webm' });
+            if (blob.size < 500) throw new Error('No speech was recorded. Try again and speak near the microphone.');
+            const extension = blob.type.includes('mp4') ? 'm4a' : 'webm';
+            const words = await transcribeAudio(new File([blob], `dictation.${extension}`, { type: blob.type }), provider);
+            if (!words.trim()) throw new Error('No words were detected. Try again or choose another language.');
+            appendDictation(words);
+            setToast('Speech added to your diary. Please review the transcript.');
+          } catch (cause) { setError(cause instanceof Error ? cause.message : 'Transcription failed.'); }
+          finally { setVoiceBusy(false); recorder.current = null; }
+        };
+        service.start();
+        recorder.current = service;
+        setListening(true);
+        setToast('Microphone is recording. Click Stop to transcribe.');
+      } catch (cause) { setError(cause instanceof Error ? cause.message : 'Microphone access was denied.'); }
       return;
     }
     const service = new SpeechRecognition();
-    const target = activeNote || createNote();
-    voiceNoteId.current = target.id;
     service.lang = language === 'other' ? customLanguage.trim() || 'en-US' : language;
     service.continuous = true;
     service.interimResults = true;
@@ -458,14 +591,14 @@ export default function DaybookApp() {
       }
       setVoiceDraft(interim.trim());
     };
-    service.onerror = (event: { error: string }) => setError(`Voice typing: ${event.error}`);
-    service.onend = () => setListening(false);
-    service.start();
-    recognition.current = service;
-    setListening(true);
+    service.onerror = (event: { error: string }) => { setError(`Voice typing: ${event.error}. Try AI transcription if browser dictation is unavailable.`); setListening(false); };
+    service.onend = () => { setListening(false); recognition.current = null; };
+    try { service.start(); recognition.current = service; setListening(true); setToast('Listening. Final words appear in your diary.'); }
+    catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not start microphone.'); }
   }
 
   function stopVoice() {
+    if (recorder.current?.state === 'recording') recorder.current.stop();
     recognition.current?.stop();
     setListening(false);
   }
@@ -518,12 +651,17 @@ export default function DaybookApp() {
   async function importBackup() {
     if (!account || !restoreFile) return;
     try {
+      if (saveTimer.current) clearTimeout(saveTimer.current);
+      ++saveVersion.current;
+      await syncQueue.current.catch(() => undefined);
       setStatus('Restoring to Google Drive…');
       const restored = await restoreBackup(account, restoreFile, passphrase, workspace);
       const manifestId = await saveWorkspace(account, restored);
       setAccount({ ...account, manifestId });
       setWorkspace(restored);
+      workspaceRef.current = restored;
       cacheWorkspace(account.id, restored);
+      setWorkspaceDirty(account.id, false);
       setStatus('Backup restored and synced');
       setRestoreFile(null);
     } catch (cause) {
@@ -543,6 +681,8 @@ export default function DaybookApp() {
         <nav aria-label="Main navigation">
           {([
             ['today', 'Today', '▦'],
+            ['tasks', 'Tasks', '☑'],
+            ['insights', 'Insights', '◈'],
             ['diary', 'Diary', '▤'],
             ['chat', 'AI Chat', '✧'],
             ['search', 'Search', '⌕'],
@@ -560,13 +700,19 @@ export default function DaybookApp() {
       </aside>
       <main className="content">
         {error && <div className="alert" role="alert">{error}<button onClick={() => setError('')}>Close</button></div>}
+        {account && <div className="global-search"><span aria-hidden="true">⌕</span><input id="global-search" aria-label="Search everything" value={query} onFocus={() => setPage('search')} onChange={event => { setQuery(event.target.value); setPage('search'); }} placeholder="Search notes, tasks, files, and chats…" /><kbd>Ctrl K</kbd></div>}
+        {transfer && <div className="transfer" role="status"><div><strong>{transfer.kind}: {transfer.name}</strong><span>{transfer.total && transfer.loaded !== undefined ? `${Math.min(100, Math.round(transfer.loaded / transfer.total * 100))}% · ${(transfer.loaded / 1048576).toFixed(1)} of ${(transfer.total / 1048576).toFixed(1)} MB` : 'Working…'}</span></div><progress max={transfer.total || 1} value={transfer.loaded || 0} /></div>}
+        {toast && <div className="toast" role="status">{toast}<button onClick={() => setToast('')} aria-label="Dismiss notification">×</button></div>}
         {account && account.expiresAt - now < 5 * 60_000 && !account.serverManaged && <div className="session-banner" role="status"><span>{account.expiresAt <= now ? 'Drive access expired. Your diary edits are saved on this device until you reconnect.' : 'Drive access expires soon. Renew it to keep syncing.'}</span><button className="quiet" onClick={() => connect(account.email)}>Renew Drive access</button></div>}
-        {!account && page !== 'settings' && <section className="welcome">
-          <p className="eyebrow">Your own daily workspace</p>
-          <h1>A place for every day.</h1>
-          <p>Write, find, and connect your notes, files, and conversations.</p>
+        {!account && page !== 'settings' && <section className="marketing">
+          <div className="marketing-hero"><div><p className="eyebrow">A calmer place for everything that matters</p>
+          <h1>Your days, in one thoughtful space.</h1>
+          <p>Plan tasks, keep a diary, collect files, and find connections across your work. Your workspace lives in your Google Drive; you choose the AI provider.</p>
           <button className="primary" disabled={!authModeReady} onClick={() => connect(localStorage.getItem(lastAccountKey) || undefined)}>{localStorage.getItem(lastAccountKey) ? `Continue as ${localStorage.getItem(lastAccountKey)}` : 'Continue with Google & Drive'}</button>
-          <p className="hint">Daybook asks for Drive access during sign-in to save your diary and files. Google remembers permissions you approve.</p>
+          <p className="hint">Google sign-in requests Drive access to save your workspace. Bring your own AI key when you want AI features.</p></div>
+          <div className="marketing-preview" aria-label="Daybook dashboard preview"><div className="preview-mini-header">❧ Daybook <span>Today · Tasks · Diary · AI</span></div><h3>Make room for today.</h3><div className="preview-mini-stat"><strong>03</strong><span>things to focus on</span></div><div className="preview-mini-task">✓ &nbsp; Write a little today</div><div className="preview-mini-task">○ &nbsp; Finish your priorities</div><div className="preview-mini-note">Dear diary, today I noticed…</div></div></div>
+          <div className="marketing-features"><article><span>01 / Plan</span><h2>Tasks that stay with you</h2><p>Labels, optional reminders, and unfinished tasks that carry into each new day until you complete them.</p></article><article><span>02 / Remember</span><h2>A diary with context</h2><p>Write around files, jump through the calendar, link notes, and find any detail with global search.</p></article><article><span>03 / Understand</span><h2>AI that knows your library</h2><p>Chat across indexed notes, files, tasks, and past chats with your own Gemini, Groq, or OpenAI key.</p></article><article><span>04 / Own</span><h2>Your Drive, your data</h2><p>Connect multiple Google accounts. Export an encrypted backup and restore it into another account when needed.</p></article></div>
+          <div className="marketing-trust"><strong>Designed for your data.</strong><p>Daybook stores workspace data in your Google Drive app data. Files are indexed for search and AI; the excerpts needed for a question are sent to your chosen AI provider. You can disconnect an account or take an encrypted backup anytime.</p></div>
           {savedAccounts.length > 0 && <div className="known-accounts">
             <h3>Reconnect an account</h3>
             {savedAccounts.map(item => <div className="account-entry" key={item.id}><button className="account-select" onClick={() => connect(item.email)}>{item.email}</button><button className="account-remove" aria-label={`Remove ${item.email} from Daybook`} title={`Remove ${item.email}`} onClick={() => removeAccount(item)}><TrashIcon /></button></div>)}
@@ -574,13 +720,16 @@ export default function DaybookApp() {
           <button className="text-button" onClick={() => setPage('settings')}>Google setup and settings</button>
         </section>}
         {account && page === 'today' && <section>
-          <p className="eyebrow">Today</p>
-          <h1>{dateTitle(todayKey())}</h1>
-          <button className="primary" onClick={() => openDate(todayKey())}>Open today’s diary →</button>
+          <p className="eyebrow">Your dashboard</p>
+          <h1>Make room for today.</h1>
+          <p className="dashboard-subtitle">{dateTitle(todayKey())} · Your plans, writing, and knowledge at a glance.</p>
+          <div className="metric-row"><article><strong>{dueTasks.length}</strong><span>Tasks to focus on</span></article><article><strong>{stats.completed}</strong><span>Completed this week</span></article><article><strong>{workspace.notes.length}</strong><span>Notes in your library</span></article><article><strong>{workspace.notes.reduce((count, note) => count + note.attachments.length, 0)}</strong><span>File references</span></article></div>
+          <div className="dashboard-actions"><button className="primary" onClick={() => openDate(todayKey())}>Open today’s diary →</button><button className="quiet" onClick={() => setPage('tasks')}>Plan tasks</button><button className="quiet" onClick={() => setPage('insights')}>Weekly insights</button></div>
           <div className="dashboard-grid">
+            <article className="paper-card today-tasks"><div className="card-heading"><h2>Today’s focus</h2><button className="text-button" onClick={() => setPage('tasks')}>View all →</button></div>{dueTasks.length ? dueTasks.slice(0, 6).map(task => <label className="task-row" key={task.id}><input type="checkbox" onChange={() => updateTask(task.id, { completedAt: new Date().toISOString() })} /><span><strong>{task.title}</strong><small>{task.label}{task.date < todayKey() ? ' · carried forward' : ''}</small></span></label>) : <p>No open tasks. Add one to give today a shape.</p>}</article>
             <article className="paper-card">
               <h2>Today’s note</h2>
-              <p>{workspace.notes.find(item => item.date === todayKey())?.body.slice(0, 220) || 'Begin with a thought, a plan, or a memory.'}</p>
+              <p>{workspace.notes.find(item => item.date === todayKey())?.body.replace(/\{\{daybook-file:[^}]+\}\}/g, '[attached file]').slice(0, 220) || 'Begin with a thought, a plan, or a memory.'}</p>
             </article>
             <article className="paper-card">
               <h2>Recent notes</h2>
@@ -592,6 +741,11 @@ export default function DaybookApp() {
             </article>
           </div>
         </section>}
+        {account && page === 'tasks' && <section><p className="eyebrow">Your plans</p><h1>Tasks that keep moving with you.</h1><p className="hint">Unfinished tasks from earlier dates appear in today’s list until you mark them complete. Reminders notify you while Daybook is open.</p>
+          <form className="task-form paper-card" onSubmit={addTask}><label>Task<input value={taskTitle} onChange={event => setTaskTitle(event.target.value)} placeholder="What needs doing?" required /></label><label>Date<input type="date" value={taskDate} onChange={event => setTaskDate(event.target.value)} required /></label><label>Label<input list="task-labels" value={taskLabel} onChange={event => setTaskLabel(event.target.value)} placeholder="work, personal…" /><datalist id="task-labels"><option value="work" /><option value="personal" /><option value="health" /><option value="wealth" /></datalist></label><label>Optional reminder<input type="datetime-local" value={taskReminder} onChange={event => setTaskReminder(event.target.value)} /></label><button className="primary" type="submit">＋ Add task</button></form>
+          <div className="task-sections"><article className="paper-card"><h2>Open · {dueTasks.length}</h2>{dueTasks.length ? dueTasks.map(task => <div className="task-row" key={task.id}><input type="checkbox" aria-label={`Complete ${task.title}`} onChange={() => updateTask(task.id, { completedAt: new Date().toISOString() })} /><span><strong>{task.title}</strong><small>{task.label} · {task.date < todayKey() ? `Carried from ${task.date}` : task.date}{task.reminderAt ? ` · Reminder ${format(new Date(task.reminderAt), 'MMM d, h:mm a')}` : ''}</small></span><button className="task-delete" aria-label={`Delete ${task.title}`} onClick={() => { if (confirm(`Delete ${task.title}?`)) { const current = workspaceRef.current; commit({ ...current, tasks: current.tasks.filter(item => item.id !== task.id), deletedTaskIds: [...new Set([...(current.deletedTaskIds || []), task.id])], updatedAt: new Date().toISOString() }); } }}><TrashIcon /></button></div>) : <p className="hint">Nothing is due yet.</p>}</article><article className="paper-card"><h2>Coming up</h2>{(workspace.tasks || []).filter(task => !task.completedAt && task.date > todayKey()).sort((a,b) => a.date.localeCompare(b.date)).map(task => <div className="task-row" key={task.id}><input type="checkbox" aria-label={`Complete ${task.title}`} onChange={() => updateTask(task.id, { completedAt: new Date().toISOString() })} /><span><strong>{task.title}</strong><small>{task.label} · {task.date}</small></span></div>)}<h2 className="completed-heading">Completed</h2>{(workspace.tasks || []).filter(task => task.completedAt).sort((a,b) => (b.completedAt || '').localeCompare(a.completedAt || '')).slice(0, 15).map(task => <div className="task-row done" key={task.id}><input type="checkbox" checked aria-label={`Reopen ${task.title}`} onChange={() => updateTask(task.id, { completedAt: undefined })} /><span><strong>{task.title}</strong><small>{task.label} · Completed {task.completedAt?.slice(0,10)}</small></span></div>)}</article></div>
+        </section>}
+        {account && page === 'insights' && <section><p className="eyebrow">Weekly review</p><h1>Notice what moved forward.</h1><p className="hint">The numbers come from tasks saved in your Drive. AI reflection uses your selected provider and the knowledge available to your assistant.</p><div className="metric-row"><article><strong>{stats.planned}</strong><span>Planned this week</span></article><article><strong>{stats.completed}</strong><span>Completed this week</span></article><article><strong>{stats.carried}</strong><span>Carried from earlier</span></article><article><strong>{stats.completionRate}%</strong><span>Planned tasks completed</span></article></div><div className="insight-grid"><article className="paper-card"><h2>Progress by label</h2>{[...new Set((workspace.tasks || []).map(task => task.label))].map(label => { const group = workspace.tasks.filter(task => task.label === label); return <div className="label-progress" key={label}><span>{label}</span><progress value={group.filter(task => task.completedAt).length} max={group.length || 1} /><small>{group.filter(task => task.completedAt).length}/{group.length}</small></div>; })}<p className="hint">Counts include your full task history.</p></article><article className="paper-card"><h2>AI reflection</h2><p>Ask your connected AI to review this week’s plans alongside your notes and chats.</p><button className="primary" onClick={generateInsight} disabled={!provider.key.trim()}>Generate weekly insight</button>{!provider.key.trim() && <p className="hint">Add an AI key in Settings to enable this.</p>}{insight && <p className="insight-response">{insight}</p>}</article></div></section>}
         {account && page === 'diary' && <section>
           <div className="heading-row">
             <div><p className="eyebrow">Diary</p><h1>{activeNote?.title || dateTitle(date)}</h1></div>
@@ -611,21 +765,22 @@ export default function DaybookApp() {
             <div className="editor paper-card">
               {activeNote && <><label className="field-label" htmlFor="note-title">Title</label><input className="title-input" id="note-title" value={activeNote.title} onChange={event => updateNote({ title: event.target.value })} /></>}
               <label className="field-label" htmlFor="note-body">Daily entry</label>
-              <textarea id="note-body" placeholder="What’s on your mind?" value={activeNote?.body || ''} onChange={event => updateNote({ body: event.target.value })} />
+              <div className="entry-blocks" id="note-body">{splitEntry(activeNote?.body || '').map((part, index, parts) => part.type === 'file' ? (() => { const file = activeNote?.attachments.find(item => item.id === part.id); return file ? <button key={`${part.id}-${index}`} className="attachment inline-attachment" onClick={() => openPreview(file)}>{file.thumbnail ? <img src={file.thumbnail} alt="" /> : <b aria-hidden="true">▧</b>}<span>{file.name}<small>{(file.size / 1024).toFixed(0)} KB · Click to preview</small></span></button> : null; })() : <textarea key={`text-${index}`} aria-label={index ? 'Diary text after attachment' : 'Diary text'} placeholder={index ? 'Continue writing…' : 'What’s on your mind?'} value={part.text} onChange={event => { const before = parts.slice(0, index).map(item => item.type === 'text' ? item.text.length : `{{daybook-file:${item.id}}}`.length).reduce((a,b) => a+b,0); editCursor.current = before + event.currentTarget.selectionStart; updateNote({ body: updateEntryPart(activeNote?.body || '', index, event.target.value) }); }} onSelect={event => { const before = parts.slice(0, index).map(item => item.type === 'text' ? item.text.length : `{{daybook-file:${item.id}}}`.length).reduce((a,b) => a+b,0); editCursor.current = before + event.currentTarget.selectionStart; }} />)}</div>
               <div className="editor-actions">
                 <input ref={fileInput} type="file" multiple hidden onChange={event => attachFiles(event.target.files)} />
-                <button className="quiet" onClick={() => fileInput.current?.click()}>＋ Attach files</button>
+                <button className="quiet" onClick={() => { editCursor.current ??= (activeNote?.body || '').length; fileInput.current?.click(); }}>＋ Attach at cursor</button>
                 <select aria-label="Dictation language" value={language} onChange={event => setLanguage(event.target.value)}>
                   <option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option><option value="en-US">English (US)</option><option value="es-ES">Spanish</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="ja-JP">Japanese</option><option value="ar-SA">Arabic</option><option value="other">Other language</option>
                 </select>
                 {language === 'other' && <input className="locale-input" aria-label="Language code" placeholder="Language code, e.g. ta-IN" value={customLanguage} onChange={event => setCustomLanguage(event.target.value)} />}
-                <button className="quiet" onClick={listening ? stopVoice : startVoice}>{listening ? '■ Stop voice typing' : '● Voice typing'}</button>
+                <select aria-label="Voice typing method" value={voiceMode} onChange={event => setVoiceMode(event.target.value as 'browser' | 'ai')}><option value="browser">Live browser voice</option><option value="ai">AI transcription</option></select>
+                <button className="quiet" disabled={voiceBusy} onClick={listening ? stopVoice : startVoice}>{voiceBusy ? 'Transcribing…' : listening ? '■ Stop voice typing' : '● Voice typing'}</button>
               </div>
               <div className="diary-ai-actions"><span>AI for this entry</span><button className="quiet" onClick={() => runDiaryAI('summarize')}>Summarize</button><button className="quiet" onClick={() => runDiaryAI('connections')}>Find connections</button><button className="quiet" onClick={() => runDiaryAI('rewrite')}>Improve writing</button></div>
               {diaryAIResponse && <div className="diary-ai-result"><strong>AI response</strong><p>{diaryAIResponse}</p><button className="quiet" onClick={() => updateNote({ body: `${activeNote?.body || ''}\n\n${diaryAIResponse}` })}>Add to note</button></div>}
               {voiceDraft && <div className="voice-review"><strong>Live transcript</strong><p>Final phrases enter your diary automatically. Correct any words in the editor.</p><textarea value={voiceDraft} onChange={event => setVoiceDraft(event.target.value)} /><button className="primary" onClick={applyVoice}>Insert remaining words</button><button className="quiet" onClick={() => setVoiceDraft('')}>Discard</button></div>}
               <div className="attachments">
-                {activeNote?.attachments.map(file => <button key={file.id} className="attachment" onClick={() => openPreview(file)}>{file.thumbnail ? <img src={file.thumbnail} alt="" /> : <b aria-hidden="true">▧</b>}<span>{file.name}<small>{(file.size / 1024).toFixed(0)} KB</small></span></button>)}
+                {activeNote?.attachments.filter(file => !activeNote.body.includes(`{{daybook-file:${file.id}}}`)).map(file => <button key={file.id} className="attachment" onClick={() => openPreview(file)}>{file.thumbnail ? <img src={file.thumbnail} alt="" /> : <b aria-hidden="true">▧</b>}<span>{file.name}<small>{(file.size / 1024).toFixed(0)} KB</small></span></button>)}
               </div>
               <div className="links"><h3>Links and backlinks</h3>
                 <p>Type [[Note title]] in your diary to connect notes.</p>
@@ -644,11 +799,11 @@ export default function DaybookApp() {
             <form onSubmit={event => { event.preventDefault(); const form = event.currentTarget; const input = form.elements.namedItem('question') as HTMLTextAreaElement; const question = input.value; input.value = ''; sendQuestion(question); }}><textarea name="question" placeholder="Ask about your diary, files, and chats" /><button className="primary" type="submit">Send</button></form>
           </div>
         </section>}
-        {account && page === 'search' && <section><p className="eyebrow">Find anything</p><h1>Search your workspace</h1><input id="global-search" className="search-input" autoFocus value={query} onChange={event => setQuery(event.target.value)} placeholder="Search notes, files, and chats" /><div className="search-results">{results.map(result => <button className="list-row paper-card" key={result.kind + result.id} onClick={() => { if (result.kind === 'note') { setNoteId(result.id); setDate(result.date || todayKey()); setPage('diary'); } else if (result.kind === 'file' && result.attachment) { const parent = workspace.notes.find(note => note.attachments.some(file => file.id === result.attachment?.id)); setNoteId(parent?.id || null); setDate(parent?.date || todayKey()); setPage('diary'); openPreview(result.attachment); } else { setChatId(result.id); setPage('chat'); } }}><span><small>{result.kind} {result.date || ''}</small><strong>{result.label}</strong><em>{result.excerpt}</em></span><span>→</span></button>)}</div></section>}
+        {account && page === 'search' && <section><p className="eyebrow">Find anything</p><h1>Search your workspace</h1><p className="hint">Type in the search bar above to jump to a note, task, file, or chat.</p><div className="search-results">{results.map(result => <button className="list-row paper-card" key={result.kind + result.id} onClick={() => { if (result.kind === 'note') { setNoteId(result.id); setDate(result.date || todayKey()); setPage('diary'); } else if (result.kind === 'file' && result.attachment) { const parent = workspace.notes.find(note => note.attachments.some(file => file.id === result.attachment?.id)); setNoteId(parent?.id || null); setDate(parent?.date || todayKey()); setPage('diary'); openPreview(result.attachment); } else if (result.kind === 'task') setPage('tasks'); else { setChatId(result.id); setPage('chat'); } }}><span><small>{result.kind} {result.date || ''}</small><strong>{result.label}</strong><em>{result.excerpt}</em></span><span>→</span></button>)}</div></section>}
         {page === 'settings' && <section><p className="eyebrow">Settings</p><h1>Accounts, AI & backup</h1>
           <div className="settings-grid">
             <article className="paper-card"><h2>Google Drive</h2><p>Connect each account to its own private workspace. Your diary and files stay in that account’s Drive.</p><button className="primary" onClick={() => connect()}>{account ? 'Add Google account' : 'Connect Google'}</button>{savedAccounts.map(item => <div className="account-entry" key={item.id}><button className="account-select" onClick={() => connect(item.email)}>{item.email}<span>{account?.id === item.id ? 'Active' : 'Connect'}</span></button><button className="account-remove" aria-label={`Remove ${item.email} from Daybook`} title={`Remove ${item.email}`} onClick={() => removeAccount(item)}><TrashIcon /></button></div>)}{account?.folderId && <a href={`https://drive.google.com/drive/folders/${account.folderId}`} target="_blank" rel="noreferrer">Open visible Daybook folder ↗</a>}<p className="hint">Removing an account here disconnects it from this device. Its Drive data remains available when you connect it again.</p></article>
-            <article className="paper-card"><h2>AI provider</h2><p>Your key stays in this browser session.</p><select value={provider.provider} onChange={event => { const next = { provider: event.target.value as Provider, key: '', model: modelDefaults[event.target.value as Provider] }; setProvider(next); saveProvider(next); }}><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="groq">Groq</option></select><label className="field-label" htmlFor="api-key">API key</label><input id="api-key" type="password" value={provider.key} onChange={event => { const next = { ...provider, key: event.target.value }; setProvider(next); saveProvider(next); }} /><label className="field-label" htmlFor="model">Model</label><input id="model" value={provider.model} onChange={event => { const next = { ...provider, model: event.target.value }; setProvider(next); saveProvider(next); }} /><button className="quiet" onClick={() => { const next = { ...provider, key: '' }; setProvider(next); saveProvider(next); }}>Remove key</button></article>
+            <article className="paper-card"><h2>AI provider</h2><p>Your key stays in this browser session. Daybook detects familiar key formats; you can change the provider if needed.</p><label className="field-label" htmlFor="api-key">Paste API key</label><input id="api-key" type="password" autoComplete="off" value={provider.key} onChange={event => { const key = event.target.value; const detected = providerForKey(key); const next = { ...provider, key, provider: detected || provider.provider, model: detected && detected !== provider.provider ? modelDefaults[detected] : provider.model }; setProvider(next); saveProvider(next); setModels([]); setModelStatus(detected ? `Detected ${detected}. Load models to verify the key.` : 'Choose a provider for this key.'); }} onBlur={() => { if (provider.key.trim() && !models.length) discoverModels(provider); }} /><label className="field-label">Provider</label><select aria-label="AI provider" value={provider.provider} onChange={event => { const next = { provider: event.target.value as Provider, key: provider.key, model: modelDefaults[event.target.value as Provider] }; setProvider(next); saveProvider(next); setModels([]); }}><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="groq">Groq</option></select><button className="quiet" disabled={!provider.key.trim()} onClick={() => discoverModels(provider)}>Load available models</button><p className="hint" role="status">{modelStatus || 'Models are loaded directly from your provider. Free access and pricing depend on your account.'}</p><label className="field-label" htmlFor="model">Selected model</label><input id="model" list="available-models" value={provider.model} onChange={event => { const next = { ...provider, model: event.target.value }; setProvider(next); saveProvider(next); }} /><datalist id="available-models">{models.map(model => <option key={model} value={model} />)}</datalist>{models.length > 0 && <div className="model-chips">{models.map(model => <button key={model} className={provider.model === model ? 'active' : ''} onClick={() => { const next = { ...provider, model }; setProvider(next); saveProvider(next); }}>{model}{provider.provider === 'gemini' && ['gemini-2.5-flash', 'gemini-2.5-flash-lite'].includes(model) ? ' · documented free tier' : ''}</button>)}</div>}<a href={provider.provider === 'gemini' ? 'https://ai.google.dev/gemini-api/docs/pricing' : provider.provider === 'groq' ? 'https://console.groq.com/docs/rate-limits' : 'https://platform.openai.com/pricing'} target="_blank" rel="noreferrer">Check current model pricing and limits ↗</a><button className="quiet" onClick={() => { const next = { ...provider, key: '' }; setProvider(next); saveProvider(next); setModels([]); }}>Remove key</button></article>
             <article className="paper-card"><h2>Encrypted backup</h2><p>Download your notes, chats, links, and original files. Restore them to the connected account.</p><label className="field-label" htmlFor="passphrase">Backup passphrase</label><input id="passphrase" type="password" value={passphrase} onChange={event => setPassphrase(event.target.value)} /><button className="primary" disabled={!account} onClick={makeBackup}>Download encrypted backup</button><label className="field-label" htmlFor="restore-file">Restore backup file</label><input id="restore-file" type="file" accept=".daybook" onChange={event => setRestoreFile(event.target.files?.[0] || null)} /><button className="quiet" disabled={!account || !restoreFile} onClick={importBackup}>Restore into {account?.email || 'connected account'}</button></article>
           </div>
         </section>}

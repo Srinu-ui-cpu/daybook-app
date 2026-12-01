@@ -20,7 +20,7 @@ await build({
   packages: 'external',
   define: { 'import.meta.env': '{}' },
 });
-const { hashFile, uploadFile, saveWorkspace, loadWorkspace } = await import('../node_modules/.tmp/daybook-drive-test.mjs');
+const { hashFile, uploadFile, downloadFile, saveWorkspace, loadWorkspace } = await import('../node_modules/.tmp/daybook-drive-test.mjs');
 const account = { id: 'test', email: 'test@example.com', token: 'test-token', expiresAt: Date.now() + 60_000 };
 
 const small = new File(['same bytes'], 'hello.txt', { type: 'text/plain' });
@@ -53,8 +53,16 @@ globalThis.fetch = async (url, options) => {
   assert.equal(options.headers['Content-Range'], 'bytes 8388608-9999999/10000000');
   return Response.json({ id: 'large-file-id' });
 };
-assert.equal((await uploadFile(account, large, 'hash')).driveId, 'large-file-id');
+const uploadProgress = [];
+assert.equal((await uploadFile(account, large, 'hash', (loaded, total) => uploadProgress.push([loaded, total]))).driveId, 'large-file-id');
 assert.equal(chunks, 2);
+assert.deepEqual(uploadProgress, [[8388608, 10000000], [10000000, 10000000]]);
+
+globalThis.fetch = async () => new Response('downloaded', { headers: { 'Content-Length': '10' } });
+const downloadProgress = [];
+const downloaded = await downloadFile(account, { id: 'file', driveId: 'stored', size: 10, mime: 'text/plain' }, (loaded, total) => downloadProgress.push([loaded, total]));
+assert.equal(await downloaded.text(), 'downloaded');
+assert.deepEqual(downloadProgress, [[10, 10]]);
 
 const workspace = { version: 1, notes: [], chats: [], updatedAt: '2026-11-30T00:00:00.000Z' };
 globalThis.fetch = async (url, options) => {

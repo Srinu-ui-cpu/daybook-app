@@ -99,18 +99,25 @@ export async function restoreBackup(
     const uploaded = await uploadFile(account, new File([blob], attachment.name, { type: attachment.mime }), hash);
     remapped.set(hash, uploaded.driveId);
   }
-  const notes = imported.notes.map(note => ({
-    ...note,
-    attachments: note.attachments.map(attachment => ({
-      ...attachment,
-      driveId: remapped.get(attachment.hash)!,
-      id: crypto.randomUUID(),
-    })),
-  }));
+  const notes = imported.notes.map(note => {
+    const ids = new Map(note.attachments.map(attachment => [attachment.id, crypto.randomUUID()]));
+    return {
+      ...note,
+      body: note.body.replace(/\{\{daybook-file:([^}]+)\}\}/g, (match, id: string) => ids.has(id) ? `{{daybook-file:${ids.get(id)}}}` : match),
+      attachments: note.attachments.map(attachment => ({
+        ...attachment,
+        driveId: remapped.get(attachment.hash)!,
+        id: ids.get(attachment.id)!,
+      })),
+    };
+  });
   return {
     version: 1,
     notes: [...current.notes.filter(note => !notes.some(item => item.id === note.id)), ...notes],
     chats: [...current.chats.filter(chat => !imported.chats.some(item => item.id === chat.id)), ...imported.chats],
+    tasks: [...(current.tasks || []).filter(task => !(imported.tasks || []).some(item => item.id === task.id)), ...(imported.tasks || [])]
+      .filter(task => !(current.deletedTaskIds || []).includes(task.id) && !(imported.deletedTaskIds || []).includes(task.id)),
+    deletedTaskIds: [...new Set([...(current.deletedTaskIds || []), ...(imported.deletedTaskIds || [])])],
     updatedAt: new Date().toISOString(),
   };
 }

@@ -9,6 +9,14 @@ export type ProviderSettings = {
   model: string;
 };
 
+export function providerForKey(key: string): Provider | null {
+  const value = key.trim();
+  if (value.startsWith('gsk_')) return 'groq';
+  if (value.startsWith('AIza') || value.startsWith('AQ.')) return 'gemini';
+  if (value.startsWith('sk-')) return 'openai';
+  return null;
+}
+
 export function loadProvider(): ProviderSettings {
   const raw = sessionStorage.getItem('daybook:provider');
   return raw ? JSON.parse(raw) as ProviderSettings : { provider: 'gemini', key: '', model: 'gemini-2.5-flash' };
@@ -33,7 +41,7 @@ async function base64File(file: File): Promise<string> {
   });
 }
 
-async function transcribeAudio(file: File, settings: ProviderSettings): Promise<string> {
+export async function transcribeAudio(file: File, settings: ProviderSettings): Promise<string> {
   if (!settings.key.trim()) return '';
   if (settings.provider === 'gemini') {
     if (file.size > 15_000_000) throw new Error('Gemini inline audio is limited to about 15 MB here. Add a manual transcript in the file preview.');
@@ -130,6 +138,13 @@ function relevantSources(workspace: Workspace, question: string, activeChatId: s
   const words = question.toLocaleLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [];
   const chunk = (content: string) => content.match(/[\s\S]{1,2500}/g) || [''];
   const items = [
+    ...(workspace.tasks || []).map(task => ({
+      label: `Task ${task.title}`,
+      noteId: undefined as string | undefined,
+      chatId: undefined as string | undefined,
+      content: `${task.title}\nLabel: ${task.label}\nPlanned: ${task.date}\n${task.completedAt ? `Completed: ${task.completedAt}` : 'Open'}${task.reminderAt ? `\nReminder: ${task.reminderAt}` : ''}`,
+      updatedAt: task.updatedAt,
+    })),
     ...workspace.notes.flatMap(note => chunk(textOf(note)).map((content, index) => ({
       label: `${note.date ? `Diary ${note.date}` : note.title}${index ? ` part ${index + 1}` : ''}`,
       noteId: note.id,

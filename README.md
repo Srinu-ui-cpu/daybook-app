@@ -5,14 +5,17 @@ Daybook is a daily notes workspace with a calendar, linked notes, file attachmen
 ## Features
 
 - Daily diary, calendar navigation, standalone notes, `[[title]]` links and backlinks
-- Global search over note bodies, attachment names and extracted text, and previous chats
-- Small attachment cards with image thumbnails, an in-app preview, and a direct download button
+- A dashboard with today's task focus, diary excerpt, recent notes/chats, and workspace counts
+- Tasks with dates, custom labels, optional reminders, automatic carryover until completion, and a weekly insights page
+- Global search over tasks, note bodies, attachment names and extracted text, and previous chats
+- Inline attachment cards between diary paragraphs, with image thumbnails, an in-app preview, direct download, and visible transfer progress
 - SHA-256 file deduplication: attaching the same bytes again reuses the existing Drive file
 - One retrieval layer for Gemini, OpenAI, and Groq BYOK chat, with links to retrieved sources and AI actions inside the diary
 - Google sign-in and Drive access; account switching keeps each account's workspace separate, and a trash icon removes a saved connection from this device without deleting Drive data
 - A visible, empty `Daybook` folder in My Drive; notes, chats, and attached originals are stored in Google's hidden `appDataFolder`
 - Encrypted `.daybook` export containing notes, chats, and original files; restore uploads originals to a different connected Google account
-- Browser speech dictation with language selection, automatic insertion of final phrases, and editable text for corrections
+- Browser speech dictation with language selection and a BYOK AI recording fallback; both insert transcribed speech into the diary for review
+- Familiar API key formats auto-select Gemini, OpenAI, or Groq; the model picker loads models from that provider's API and links to current pricing
 - Local OCR for images and scanned PDF pages, and optional audio transcription through the selected BYOK provider; file descriptions can add context for any format
 
 ## Local development
@@ -22,7 +25,7 @@ npm ci
 npm run dev
 ```
 
-`npm run build` runs TypeScript and creates `dist`. `npm run test:drive` checks the upload and workspace storage contract with a fake Drive API. `npm run test:auth` checks the server OAuth exchange, encrypted cookie, refresh, and origin protections with a fake Google API.
+`npm run build` runs TypeScript and creates `dist`. `npm run test:drive` checks the upload, download progress, and workspace storage contract with a fake Drive API. `npm run test:auth` checks the server OAuth exchange, encrypted cookie, refresh, and origin protections with a fake Google API. `node scripts/verify-features.mjs` checks task carryover, weekly counts, inline attachment ordering, and deletion-aware workspace merges.
 
 ## Google Cloud setup
 
@@ -44,11 +47,15 @@ If Google reports `Error 400: origin_mismatch`, check that the exact browser ori
 
 ## AI and storage
 
-Enter a Gemini, OpenAI, or Groq key in Settings. The key stays in browser session storage and is sent directly to that provider. The app sends retrieved diary, file, and chat excerpts to the selected model. Changing models uses the same local retrieval index. Provider policies apply to content sent to them.
+Enter a Gemini, OpenAI, or Groq key in Settings. The key stays in browser session storage and is sent directly to that provider. The app sends retrieved diary, file, task, and chat excerpts to the selected model. Changing models uses the same local retrieval index. Provider policies apply to content sent to them.
+
+The provider model list reflects what its API returns for your key. It does not establish that every model is free: free quotas and billing vary by provider and account. Daybook highlights Gemini 2.5 Flash and Flash-Lite as documented free-tier choices and links to each provider's current pricing or limits. OpenAI API usage is generally billed.
 
 The text index handles plain text, Markdown, CSV, JSON, HTML/XML, text-based PDFs, DOCX, XLSX, and PPTX. Images and scanned PDF pages use browser-based English OCR. Audio can be transcribed when a compatible BYOK provider key is set. Any file can have a user-written description in its preview to make its content available to search and AI. OCR and transcription can make mistakes; some formats, large files, videos, and unsupported languages may need a manual description. The index is stored in the hidden Drive workspace, so it syncs between devices. Large attachments use chunked resumable Drive uploads and streaming SHA-256 hashing. Very large backups may still exceed browser memory. Backup encryption uses Argon2id (64 MiB, three passes) and AES-256-GCM with a random salt and nonce; restore also accepts older PBKDF2-based Daybook backups. Security depends on a strong, secret passphrase; no software can promise a file is uncrackable.
 
 Speech recognition accuracy and language availability depend on the browser's recognition service, microphone quality, and spoken language. Review and correct dictated text in the diary; perfect transcription cannot be guaranteed.
+
+Task reminders use browser notifications while Daybook is open. Browsers do not guarantee an alarm after the tab or browser has been closed; a server-backed push service would be required for that. Weekly task metrics are calculated locally from the Drive workspace, while the optional narrative review calls your BYOK AI provider.
 
 The hidden Drive app data folder is hidden from normal Drive browsing, but it is **not end-to-end encryption**. Google and anyone with access to the user's Google account may access the underlying data. The visible folder is intentionally empty because Google Drive cannot nest visible folders around appDataFolder files.
 

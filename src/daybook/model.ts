@@ -33,10 +33,23 @@ export type Chat = {
   updatedAt: string;
 };
 
+export type Task = {
+  id: string;
+  title: string;
+  date: string;
+  label: string;
+  createdAt: string;
+  updatedAt: string;
+  completedAt?: string;
+  reminderAt?: string;
+};
+
 export type Workspace = {
   version: 1;
   notes: Note[];
   chats: Chat[];
+  tasks: Task[];
+  deletedTaskIds: string[];
   updatedAt: string;
 };
 
@@ -56,6 +69,8 @@ export const emptyWorkspace = (): Workspace => ({
   version: 1,
   notes: [],
   chats: [],
+  tasks: [],
+  deletedTaskIds: [],
   updatedAt: new Date().toISOString(),
 });
 
@@ -106,10 +121,20 @@ export function mergeWorkspaces(remote: Workspace, local: Workspace): Workspace 
     for (const message of chat.messages) messages.set(message.id, message);
     chats.set(chat.id, { ...newest, messages: [...messages.values()] });
   }
+  const deletedTaskIds = [...new Set([...(remote.deletedTaskIds || []), ...(local.deletedTaskIds || [])])];
+  const deleted = new Set(deletedTaskIds);
+  const tasks = new Map((remote.tasks || []).filter(task => !deleted.has(task.id)).map(task => [task.id, task]));
+  for (const task of local.tasks || []) {
+    if (deleted.has(task.id)) continue;
+    const other = tasks.get(task.id);
+    if (!other || task.updatedAt >= other.updatedAt) tasks.set(task.id, task);
+  }
   return {
     version: 1,
     notes: [...notes.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     chats: [...chats.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    tasks: [...tasks.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    deletedTaskIds,
     updatedAt: new Date().toISOString(),
   };
 }
@@ -117,10 +142,14 @@ export function mergeWorkspaces(remote: Workspace, local: Workspace): Workspace 
 export function loadCached(accountId: string): Workspace {
   try {
     const data = localStorage.getItem(cacheKey(accountId));
-    return data ? JSON.parse(data) as Workspace : emptyWorkspace();
+    return data ? normalizeWorkspace(JSON.parse(data) as Workspace) : emptyWorkspace();
   } catch {
     return emptyWorkspace();
   }
+}
+
+export function normalizeWorkspace(workspace: Workspace): Workspace {
+  return { ...workspace, tasks: Array.isArray(workspace.tasks) ? workspace.tasks : [], deletedTaskIds: Array.isArray(workspace.deletedTaskIds) ? workspace.deletedTaskIds : [] };
 }
 
 export function cacheWorkspace(accountId: string, workspace: Workspace): boolean {
@@ -135,7 +164,7 @@ export function cacheWorkspace(accountId: string, workspace: Workspace): boolean
 export function textOf(note: Note): string {
   return [
     note.title,
-    note.body,
+    note.body.replace(/\{\{daybook-file:[^}]+\}\}/g, ''),
     ...note.attachments.map(file => `${file.name} ${file.description || ''} ${file.extractedText || ''}`),
   ].join('\n');
 }
@@ -169,6 +198,15 @@ export function searchWorkspace(workspace: Workspace, input: string) {
       date: undefined,
       excerpt: chat.messages.map(message => message.content).join(' ').slice(0, 180),
       content: chat.messages.map(message => message.content).join(' '),
+      attachment: undefined as Attachment | undefined,
+    })),
+    ...(workspace.tasks || []).map(task => ({
+      id: task.id,
+      kind: 'task' as const,
+      label: task.title,
+      date: task.date,
+      excerpt: `${task.label} · ${task.completedAt ? 'Completed' : 'Open'}`,
+      content: `${task.title} ${task.label}`,
       attachment: undefined as Attachment | undefined,
     })),
   ].filter(item => item.content.toLocaleLowerCase().includes(query))
