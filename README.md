@@ -62,3 +62,8 @@ The hidden Drive app data folder is hidden from normal Drive browsing, but it is
 ## Vercel deployment
 
 The Vercel project is linked to this repository's `main` branch and deploys on push. The build command is `npm run build` and the output directory is `dist`. Production uses `https://daybook-app-s-bb1a.vercel.app`.
+
+
+## Locker, Notebook and reliability upgrade
+
+See [UPGRADE.md](./UPGRADE.md) for features, local helper setup, privacy boundaries, supported formats, model research and validation.

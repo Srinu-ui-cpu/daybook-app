@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "test:drive": "node scripts/verify-drive.mjs",
     "test:auth": "node scripts/verify-auth.mjs",
-    "test:features": "node scripts/verify-features.mjs"
+    "test:features": "node scripts/verify-features.mjs",
+    "test:private": "node scripts/verify-private-features.mjs",
+    "test:backup": "node scripts/verify-backup.mjs"
   },
   "dependencies": {
     "date-fns": "^3.6.0",

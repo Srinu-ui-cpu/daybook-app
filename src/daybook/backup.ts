@@ -1,7 +1,9 @@
 import JSZip from 'jszip';
 import { argon2id } from 'hash-wasm';
-import { Account, Workspace } from './model';
-import { downloadFile, hashFile, saveBlob, uploadFile } from './drive';
+import { Account, Workspace, mergeWorkspaces } from './model';
+import { downloadFile, ensureNotebookFolder, hashFile, saveBlob, uploadFile } from './drive';
+
+const filesOf = (workspace: Workspace) => [...workspace.notes.flatMap(note => note.attachments), ...(workspace.lockerFiles || []), ...(workspace.notebooks || []).flatMap(book => book.sources.flatMap(source => source.attachment ? [source.attachment] : []))];
 
 const MAGIC = 'DAYBOOK2';
 const OLD_MAGIC = 'DAYBOOK1';
@@ -36,14 +38,12 @@ export async function exportBackup(account: Account, workspace: Workspace, passp
   const archive = new JSZip();
   archive.file('workspace.json', JSON.stringify(workspace));
   const seen = new Set<string>();
-  for (const note of workspace.notes) {
-    for (const attachment of note.attachments) {
+  for (const attachment of filesOf(workspace)) {
       if (seen.has(attachment.hash)) continue;
       seen.add(attachment.hash);
       const original = await downloadFile(account, attachment);
       if (await hashFile(original) !== attachment.hash) throw new Error(`File integrity check failed for ${attachment.name}.`);
       archive.file(`files/${attachment.hash}`, original);
-    }
   }
   const zip = await archive.generateAsync({ type: 'arraybuffer', compression: 'STORE' });
   const salt = crypto.getRandomValues(new Uint8Array(16));
@@ -83,8 +83,9 @@ export async function restoreBackup(
   if (imported.version !== 1 || !Array.isArray(imported.notes) || !Array.isArray(imported.chats)) {
     throw new Error('Backup format is unsupported.');
   }
-  const existingHashes = new Map(current.notes.flatMap(note => note.attachments).map(item => [item.hash, item]));
-  const importedHashes = new Map(imported.notes.flatMap(note => note.attachments).map(item => [item.hash, item]));
+  if (current.locker && imported.locker && current.locker.ciphertext !== imported.locker.ciphertext) throw new Error('This backup has a different locker. Restore it into an empty workspace to avoid replacing private notes.');
+  const existingHashes = new Map(filesOf(current).map(item => [item.hash, item]));
+  const importedHashes = new Map([...imported.notes.flatMap(note => note.attachments), ...(imported.lockerFiles || [])].map(item => [item.hash, item]));
   const remapped = new Map<string, string>();
   for (const [hash, attachment] of importedHashes) {
     const existing = existingHashes.get(hash);
@@ -111,13 +112,34 @@ export async function restoreBackup(
       })),
     };
   });
-  return {
+  const notebooks = [];
+  for (const book of imported.notebooks || []) {
+    const folderId = await ensureNotebookFolder(account, book.title);
+    const sources = [];
+    for (const source of book.sources) {
+      let attachment = source.attachment;
+      if (attachment) {
+        const original = archive.file(`files/${attachment.hash}`)!;
+        if (!original) throw new Error(`Backup is missing ${attachment.name}.`);
+        const blob = await original.async('blob');
+        if (await hashFile(blob) !== attachment.hash) throw new Error(`Backup file checksum failed for ${attachment.name}.`);
+        const uploaded = await uploadFile(account, new File([blob], attachment.name, { type: attachment.mime }), attachment.hash, undefined, folderId);
+        attachment = { ...attachment, driveId: uploaded.driveId };
+      }
+      sources.push({ ...source, attachment });
+    }
+    notebooks.push({ ...book, folderId, sources });
+  }
+  return mergeWorkspaces(current, {
+    ...imported,
     version: 1,
     notes: [...current.notes.filter(note => !notes.some(item => item.id === note.id)), ...notes],
     chats: [...current.chats.filter(chat => !imported.chats.some(item => item.id === chat.id)), ...imported.chats],
     tasks: [...(current.tasks || []).filter(task => !(imported.tasks || []).some(item => item.id === task.id)), ...(imported.tasks || [])]
       .filter(task => !(current.deletedTaskIds || []).includes(task.id) && !(imported.deletedTaskIds || []).includes(task.id)),
     deletedTaskIds: [...new Set([...(current.deletedTaskIds || []), ...(imported.deletedTaskIds || [])])],
+    notebooks,
+    lockerFiles: (imported.lockerFiles || []).map(file => ({ ...file, driveId: remapped.get(file.hash)! })),
     updatedAt: new Date().toISOString(),
-  };
+  });
 }

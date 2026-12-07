@@ -25,3 +25,9 @@ dist-test
 *.sw?
 
 .vercel
+.venv/
+__pycache__/
+.playwright-cli/
+output/
+
+playwright.local.json

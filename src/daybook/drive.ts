@@ -1,4 +1,4 @@
-import { Account, Attachment, Workspace, cacheWorkspace, emptyWorkspace, loadCached, normalizeWorkspace } from './model';
+import { Account, Attachment, Workspace, cacheWorkspace, emptyWorkspace, loadCached, normalizeWorkspace, mergeWorkspaces } from './model';
 import { createSHA256 } from 'hash-wasm';
 
 type GoogleTokenResponse = { access_token?: string; expires_in?: number; scope?: string; error?: string; error_description?: string };
@@ -217,22 +217,25 @@ export async function loadWorkspace(account: Account): Promise<{ workspace: Work
   return { workspace: normalizeWorkspace(workspace), manifestId };
 }
 
-export async function saveWorkspace(account: Account, workspace: Workspace): Promise<string> {
+export async function saveWorkspace(account: Account, workspace: Workspace, onMerged?: (merged: Workspace) => void): Promise<string> {
   const found = account.manifestId ? [{ id: account.manifestId }] : await list(account, 'appDataFolder', 'daybook-workspace.json');
-  const content = JSON.stringify({ ...workspace, updatedAt: new Date().toISOString() });
   if (found.length) {
+    const latest = await request(account, `${API}/${found[0].id}?alt=media`);
+    const etag = latest.headers.get('ETag');
+    const merged = mergeWorkspaces(normalizeWorkspace(await latest.json()), workspace);
     await request(account, `${UPLOAD}/${found[0].id}?uploadType=media`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: content,
+      headers: { 'Content-Type': 'application/json', ...(etag ? { 'If-Match': etag } : {}) },
+      body: JSON.stringify(merged),
     });
+    onMerged?.(merged);
     return found[0].id;
   }
   const { body, contentType } = multipart({
     name: 'daybook-workspace.json',
     parents: ['appDataFolder'],
     mimeType: 'application/json',
-  }, new Blob([content], { type: 'application/json' }));
+  }, new Blob([JSON.stringify(workspace)], { type: 'application/json' }));
   const response = await request(account, `${UPLOAD}?uploadType=multipart&fields=id`, {
     method: 'POST',
     headers: { 'Content-Type': contentType },
@@ -303,10 +306,10 @@ async function uploadLargeFile(account: Account, file: File, metadata: Record<st
   throw new Error('Google Drive upload ended before the file was confirmed.');
 }
 
-export async function uploadFile(account: Account, file: File, hash: string, onProgress?: (loaded: number, total: number) => void): Promise<Attachment> {
+export async function uploadFile(account: Account, file: File, hash: string, onProgress?: (loaded: number, total: number) => void, parentId?: string): Promise<Attachment> {
   const metadata = {
-    name: `daybook-file-${hash}`,
-    parents: ['appDataFolder'],
+    name: parentId ? file.name : `daybook-file-${hash}`,
+    parents: [parentId || 'appDataFolder'],
     mimeType: file.type || 'application/octet-stream',
   };
   let driveId: string;
@@ -363,4 +366,24 @@ export function saveBlob(blob: Blob, name: string): void {
 
 export function makeNewWorkspace(): Workspace {
   return emptyWorkspace();
+}
+
+export async function ensureNotebookFolder(account: Account, title: string): Promise<string> {
+  const found = await list(account, 'drive', 'CUSTOM NOTEBOOKS');
+  let root = found.find(item => item.mimeType === 'application/vnd.google-apps.folder')?.id;
+  if (!root) {
+    const response = await request(account, API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'CUSTOM NOTEBOOKS', mimeType: 'application/vnd.google-apps.folder' }) });
+    root = (await response.json()).id;
+  }
+  const response = await request(account, API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: title, parents: [root], mimeType: 'application/vnd.google-apps.folder' }) });
+  return (await response.json()).id;
+}
+
+export async function trashDriveItem(account: Account, id: string): Promise<void> {
+  await request(account, `${API}/${encodeURIComponent(id)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) });
+}
+
+export async function deletePrivateFile(account: Account, id: string): Promise<void> {
+  // Google forbids trashing appDataFolder files; delete only after the encrypted copy is durable.
+  await request(account, `${API}/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }

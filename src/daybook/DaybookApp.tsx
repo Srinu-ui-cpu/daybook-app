@@ -6,8 +6,11 @@ import { askLibrary, backlinks, extractText, loadProvider, noteLinks, Provider, 
 import { exportBackup, restoreBackup } from './backup';
 import { carriedTasks, insertAttachment, splitEntry, updateEntryPart, weekStats } from './features';
 import './daybook.css';
+import LockerPage from './LockerPage';
+import NotebookPage from './NotebookPage';
+import { localTranscribe } from './local';
 
-type Page = 'today' | 'tasks' | 'insights' | 'diary' | 'chat' | 'search' | 'settings';
+type Page = 'today' | 'tasks' | 'insights' | 'diary' | 'chat' | 'search' | 'settings' | 'locker' | 'notebook' | 'suggestions';
 
 const accountListKey = 'daybook:accounts';
 const lastAccountKey = 'daybook:last-account';
@@ -59,6 +62,8 @@ async function imageThumbnail(file: File): Promise<string | undefined> {
 
 export default function DaybookApp() {
   const [account, setAccount] = useState<Account | null>(null);
+  const accountRef = useRef<Account | null>(account);
+  accountRef.current = account;
   const [savedAccounts, setSavedAccounts] = useState(knownAccounts);
   const [workspace, setWorkspace] = useState<Workspace>(emptyWorkspace);
   const [page, setPage] = useState<Page>('today');
@@ -81,7 +86,14 @@ export default function DaybookApp() {
   const [customLanguage, setCustomLanguage] = useState('');
   const [listening, setListening] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
-  const [voiceMode, setVoiceMode] = useState<'browser' | 'ai'>('browser');
+  const [voiceMode, setVoiceMode] = useState<'browser' | 'ai' | 'local'>('browser');
+  const [pendingLockerId, setPendingLockerId] = useState<string | null>(null);
+  const [chatDraft, setChatDraft] = useState('');
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [chatBusy, setChatBusy] = useState(false);
+  const chatInFlight = useRef(false);
+  const [suggestions, setSuggestions] = useState('');
+  const [suggestionsBusy, setSuggestionsBusy] = useState(false);
   const [voiceDraft, setVoiceDraft] = useState('');
   const [transfer, setTransfer] = useState<{ kind: string; name: string; loaded?: number; total?: number } | null>(null);
   const [toast, setToast] = useState('');
@@ -181,7 +193,7 @@ export default function DaybookApp() {
   }, [account?.id, account?.expiresAt, account?.serverManaged]);
 
   function commit(next: Workspace) {
-    if (!account) return;
+    if (!account || accountRef.current?.id !== account.id) throw new Error('Account changed. This operation was stopped to keep workspaces separate.');
     const version = ++saveVersion.current;
     workspaceRef.current = next;
     setWorkspace(next);
@@ -195,7 +207,7 @@ export default function DaybookApp() {
         if (version !== saveVersion.current) return;
         try {
           setStatus('Syncing…');
-          const manifestId = await saveWorkspace(account, next);
+          const manifestId = await saveWorkspace(account, next, merged => { if (version === saveVersion.current && accountRef.current?.id === account.id) { setWorkspace(merged); workspaceRef.current = merged; cacheWorkspace(account.id, merged); } });
           setAccount(current => current?.id === account.id ? { ...current, manifestId } : current);
           if (version === saveVersion.current) {
             setWorkspaceDirty(account.id, false);
@@ -207,6 +219,21 @@ export default function DaybookApp() {
         }
       });
     }, 700);
+  }
+
+  async function persistPrivate(next: Workspace) {
+    if (!account) throw new Error('Reconnect your account first.');
+    commit(next);
+    if (saveTimer.current) clearTimeout(saveTimer.current);
+    await syncQueue.current.catch(() => undefined);
+    if (accountRef.current?.id !== account.id) throw new Error('Account changed. Reopen the original account to finish syncing.');
+    const current = workspaceRef.current;
+    const version = saveVersion.current;
+    let persisted = current;
+    const manifestId = await saveWorkspace(account, current, merged => { persisted = merged; if (version === saveVersion.current && accountRef.current?.id === account.id) { setWorkspace(merged); workspaceRef.current = merged; cacheWorkspace(account.id, merged); } });
+    setAccount(value => value?.id === account.id ? { ...value, manifestId } : value);
+    if (saveVersion.current === version && accountRef.current?.id === account.id) { setWorkspaceDirty(account.id, false); setStatus('Encrypted locker synced'); }
+    return persisted;
   }
 
   async function finishConnect(nextAccount: Account) {
@@ -456,6 +483,7 @@ export default function DaybookApp() {
         }
         note = { ...note, attachments: [...note.attachments, attachment], updatedAt: new Date().toISOString() };
         const current = workspaceRef.current;
+        if (current.deletedNoteIds?.includes(note.id)) throw new Error('Upload stopped because this note was moved to the locker.');
         const latest = current.notes.find(item => item.id === note.id) || note;
         insertion = editCursor.current ?? insertion;
         const body = insertAttachment(latest.body, attachment.id, insertion);
@@ -528,6 +556,7 @@ export default function DaybookApp() {
     try {
       setDiaryAIResponse('Thinking…');
       const reply = await askLibrary(workspaceRef.current, chat, question, provider);
+      if (workspaceRef.current.deletedNoteIds?.includes(activeNote.id)) return;
       setDiaryAIResponse(reply.answer);
       const updatedAt = new Date().toISOString();
       const saved = { ...chat, messages: [...chat.messages, { id: crypto.randomUUID(), role: 'assistant' as const, content: reply.answer, sources: reply.sources }], updatedAt };
@@ -547,8 +576,8 @@ export default function DaybookApp() {
     const target = activeNote || createNote();
     voiceNoteId.current = target.id;
     setError('');
-    if (voiceMode === 'ai' || !SpeechRecognition) {
-      if (!provider.key.trim()) { setError('Add an AI API key in Settings to transcribe speech in this browser.'); return; }
+    if (voiceMode !== 'browser' || !SpeechRecognition) {
+      if (voiceMode !== 'local' && !provider.key.trim()) { setError('Browser dictation is unavailable. Choose Local Whisper and connect the helper in Notebook, or add an AI key in Settings.'); return; }
       if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { setError('Microphone recording is unavailable in this browser.'); return; }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -564,7 +593,8 @@ export default function DaybookApp() {
             const blob = new Blob(recordingChunks.current, { type: service.mimeType || 'audio/webm' });
             if (blob.size < 500) throw new Error('No speech was recorded. Try again and speak near the microphone.');
             const extension = blob.type.includes('mp4') ? 'm4a' : 'webm';
-            const words = await transcribeAudio(new File([blob], `dictation.${extension}`, { type: blob.type }), provider);
+            const file = new File([blob], `dictation.${extension}`, { type: blob.type });
+            const words = voiceMode === 'local' ? await localTranscribe(file) : await transcribeAudio(file, provider);
             if (!words.trim()) throw new Error('No words were detected. Try again or choose another language.');
             appendDictation(words);
             setToast('Speech added to your diary. Please review the transcript.');
@@ -591,7 +621,7 @@ export default function DaybookApp() {
       }
       setVoiceDraft(interim.trim());
     };
-    service.onerror = (event: { error: string }) => { setError(`Voice typing: ${event.error}. Try AI transcription if browser dictation is unavailable.`); setListening(false); };
+    service.onerror = (event: { error: string }) => { const message = event.error === 'not-allowed' ? 'Microphone permission was denied. Allow microphone access in browser site settings.' : event.error === 'network' ? 'The browser speech service could not connect. Choose Local Whisper or AI transcription.' : `Voice typing: ${event.error}. Choose Local Whisper or AI transcription if this browser service is unavailable.`; setError(message); setListening(false); };
     service.onend = () => { setListening(false); recognition.current = null; };
     try { service.start(); recognition.current = service; setListening(true); setToast('Listening. Final words appear in your diary.'); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not start microphone.'); }
@@ -615,13 +645,17 @@ export default function DaybookApp() {
   }
 
   async function sendQuestion(question: string) {
-    if (!question.trim()) return;
-    const chat = activeChat || { id: crypto.randomUUID(), title: question.slice(0, 44), messages: [], updatedAt: new Date().toISOString() };
+    if (!question.trim() || chatInFlight.current) return;
+    chatInFlight.current = true; setChatBusy(true); setError('');
+    const original = activeChat || { id: crypto.randomUUID(), title: question.slice(0, 44), messages: [], updatedAt: new Date().toISOString() };
+    const editIndex = original.messages.findIndex(message => message.id === editingMessageId);
+    const chat = editIndex >= 0 ? { ...original, messages: original.messages.slice(0, editIndex) } : original;
     const userMessage = { id: crypto.randomUUID(), role: 'user' as const, content: question };
     const pending = { ...chat, title: chat.messages.length ? chat.title : question.slice(0, 44), messages: [...chat.messages, userMessage] };
     const intermediate = { ...workspace, chats: [pending, ...workspace.chats.filter(item => item.id !== chat.id)] };
     setChatId(chat.id);
     commit(intermediate);
+    setChatDraft(''); setEditingMessageId(null);
     try {
       setStatus('Asking AI…');
       const reply = await askLibrary(intermediate, pending, question, provider);
@@ -634,7 +668,22 @@ export default function DaybookApp() {
       commit({ ...current, chats: [finished, ...current.chats.filter(item => item.id !== chat.id)], updatedAt: finished.updatedAt });
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'AI request failed.');
+      setChatDraft(question); setEditingMessageId(userMessage.id);
+    } finally {
+      chatInFlight.current = false; setChatBusy(false); setStatus('Ready');
     }
+  }
+
+  async function generateSuggestions() {
+    setSuggestionsBusy(true); setError('');
+    try {
+      const current = workspaceRef.current;
+      const chat: Chat = { id: crypto.randomUUID(), title: 'Life suggestions', messages: [], updatedAt: new Date().toISOString() };
+      const facts = { today: todayKey(), notes: current.notes.length, openTasks: current.tasks.filter(task => !task.completedAt).length, overdueTasks: current.tasks.filter(task => !task.completedAt && task.date < todayKey()).length };
+      const reply = await askLibrary(current, chat, `Give honest, kind, practical life suggestions grounded in the supplied notes and tasks. Facts: ${JSON.stringify(facts)}. Cite specific evidence, distinguish observations from guesses, and clearly state missing information. Do not flatter, diagnose, moralize or invent patterns. Suggest at most three small actions for the next seven days and explain why. If evidence is sparse, say so and ask one useful reflection question. Consider routines, sleep, learning, relationships and unfinished plans only when supported.`, provider);
+      setSuggestions(reply.answer);
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Suggestions failed.'); }
+    finally { setSuggestionsBusy(false); }
   }
 
   async function makeBackup() {
@@ -683,7 +732,10 @@ export default function DaybookApp() {
             ['today', 'Today', '▦'],
             ['tasks', 'Tasks', '☑'],
             ['insights', 'Insights', '◈'],
+            ['suggestions', 'Suggestions', '☀'],
             ['diary', 'Diary', '▤'],
+            ['notebook', 'Notebook', '▧'],
+            ['locker', 'Locker', '▣'],
             ['chat', 'AI Chat', '✧'],
             ['search', 'Search', '⌕'],
             ['settings', 'Settings', '⚙'],
@@ -749,9 +801,9 @@ export default function DaybookApp() {
         {account && page === 'diary' && <section>
           <div className="heading-row">
             <div><p className="eyebrow">Diary</p><h1>{activeNote?.title || dateTitle(date)}</h1></div>
-            <div className="heading-actions"><button className="quiet" onClick={() => openDate(todayKey())}>Today</button><button className="primary" onClick={() => createFreeNote()}>＋ New note</button></div>
+            <div className="heading-actions"><button className="quiet" onClick={() => openDate(todayKey())}>Today</button><button className="primary" onClick={createNote}>＋ Entry for this day</button><button className="quiet" onClick={() => createFreeNote()}>＋ Undated note</button></div>
           </div>
-          <div className="diary-grid">
+          <div className="note-grid day-note-grid" aria-label="Notes for selected day">{workspace.notes.filter(note => note.date === date).map(note => <button className={`paper-card note-tile ${note.id === activeNote?.id ? 'active' : ''}`} key={note.id} onClick={() => setNoteId(note.id)}><small>{note.attachments.length ? `${note.attachments.length} files · ` : ''}{date}</small><h2>{note.title}</h2><p>{note.body.replace(/\{\{daybook-file:[^}]+\}\}/g, '').slice(0, 130) || 'A blank page, ready for you.'}</p></button>)}</div><div className="diary-grid">
             <div className="calendar paper-card">
               <div className="calendar-top"><button onClick={() => setMonth(subMonths(month, 1))}>‹</button><h2>{format(month, 'MMMM yyyy')}</h2><button onClick={() => setMonth(addMonths(month, 1))}>›</button></div>
               <div className="calendar-days">{['Mon','Tue','Wed','Thu','Fri','Sat','Sun'].map(day => <b key={day}>{day}</b>)}
@@ -760,7 +812,7 @@ export default function DaybookApp() {
                   return <button key={key} className={key === date ? 'current' : ''} onClick={() => openDate(key)}>{format(day, 'd')}{workspace.notes.some(note => note.date === key) && <i />}</button>;
                 })}
               </div>
-              <button className="quiet" onClick={() => openDate(todayKey())}>Go to today</button>
+              <button className="quiet" onClick={() => openDate(todayKey())}>Go to today</button><h3 className="day-notes-heading">Notes on {date}</h3><div className="day-note-list">{workspace.notes.filter(note => note.date === date).map(note => <button key={note.id} className={note.id === activeNote?.id ? 'list-row active' : 'list-row'} onClick={() => setNoteId(note.id)}>{note.title || 'Untitled'}</button>)}</div>
             </div>
             <div className="editor paper-card">
               {activeNote && <><label className="field-label" htmlFor="note-title">Title</label><input className="title-input" id="note-title" value={activeNote.title} onChange={event => updateNote({ title: event.target.value })} /></>}
@@ -773,10 +825,10 @@ export default function DaybookApp() {
                   <option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option><option value="en-US">English (US)</option><option value="es-ES">Spanish</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="ja-JP">Japanese</option><option value="ar-SA">Arabic</option><option value="other">Other language</option>
                 </select>
                 {language === 'other' && <input className="locale-input" aria-label="Language code" placeholder="Language code, e.g. ta-IN" value={customLanguage} onChange={event => setCustomLanguage(event.target.value)} />}
-                <select aria-label="Voice typing method" value={voiceMode} onChange={event => setVoiceMode(event.target.value as 'browser' | 'ai')}><option value="browser">Live browser voice</option><option value="ai">AI transcription</option></select>
+                <select aria-label="Voice typing method" value={voiceMode} onChange={event => setVoiceMode(event.target.value as 'browser' | 'ai' | 'local')}><option value="browser">Live browser voice</option><option value="ai">AI transcription</option><option value="local">Local Whisper (private)</option></select>
                 <button className="quiet" disabled={voiceBusy} onClick={listening ? stopVoice : startVoice}>{voiceBusy ? 'Transcribing…' : listening ? '■ Stop voice typing' : '● Voice typing'}</button>
               </div>
-              <div className="diary-ai-actions"><span>AI for this entry</span><button className="quiet" onClick={() => runDiaryAI('summarize')}>Summarize</button><button className="quiet" onClick={() => runDiaryAI('connections')}>Find connections</button><button className="quiet" onClick={() => runDiaryAI('rewrite')}>Improve writing</button></div>
+              {activeNote && <button className="quiet" disabled={listening || voiceBusy || chatBusy || !!transfer} onClick={() => { stopVoice(); setPendingLockerId(activeNote.id); setDiaryAIResponse(''); setSuggestions(''); setInsight(''); setNoteId(null); setPage('locker'); }}>Move to locker</button>}<div className="diary-ai-actions"><span>AI for this entry</span><button className="quiet" onClick={() => runDiaryAI('summarize')}>Summarize</button><button className="quiet" onClick={() => runDiaryAI('connections')}>Find connections</button><button className="quiet" onClick={() => runDiaryAI('rewrite')}>Improve writing</button></div>
               {diaryAIResponse && <div className="diary-ai-result"><strong>AI response</strong><p>{diaryAIResponse}</p><button className="quiet" onClick={() => updateNote({ body: `${activeNote?.body || ''}\n\n${diaryAIResponse}` })}>Add to note</button></div>}
               {voiceDraft && <div className="voice-review"><strong>Live transcript</strong><p>Final phrases enter your diary automatically. Correct any words in the editor.</p><textarea value={voiceDraft} onChange={event => setVoiceDraft(event.target.value)} /><button className="primary" onClick={applyVoice}>Insert remaining words</button><button className="quiet" onClick={() => setVoiceDraft('')}>Discard</button></div>}
               <div className="attachments">
@@ -795,10 +847,13 @@ export default function DaybookApp() {
           <div className="chat-list paper-card"><button className="primary" onClick={createChat}>＋ New chat</button>{workspace.chats.map(chat => <button className={chat.id === activeChat?.id ? 'list-row active' : 'list-row'} key={chat.id} onClick={() => setChatId(chat.id)}>{chat.title}</button>)}</div>
           <div className="chat-main paper-card"><div className="heading-row"><div><p className="eyebrow">AI Chat</p><h1>{activeChat?.title || 'Ask across your library'}</h1></div><span>{provider.provider}</span></div>
             <p className="hint">Your indexed notes, file text, and chats are searched for every model. Replies show the sources sent as context.</p>
-            <div className="messages">{activeChat?.messages.map(message => <article className={message.role} key={message.id}><p>{message.content}</p>{message.sources?.map((source, index) => <button key={index} className="source" onClick={() => { if (source.noteId) { const note = workspace.notes.find(item => item.id === source.noteId); setNoteId(source.noteId); setDate(note?.date || todayKey()); setPage('diary'); } else if (source.chatId) setChatId(source.chatId); }}>{source.label}</button>)}</article>)}</div>
-            <form onSubmit={event => { event.preventDefault(); const form = event.currentTarget; const input = form.elements.namedItem('question') as HTMLTextAreaElement; const question = input.value; input.value = ''; sendQuestion(question); }}><textarea name="question" placeholder="Ask about your diary, files, and chats" /><button className="primary" type="submit">Send</button></form>
+            <div className="messages">{activeChat?.messages.map(message => <article className={message.role} key={message.id}><p>{message.content}</p><div className="message-actions"><button className="quiet" onClick={() => navigator.clipboard.writeText(message.content).then(() => setToast('Copied')).catch(() => setError('Clipboard unavailable. Select and copy the text.'))}>Copy</button>{message.role === 'user' && <><button className="quiet" disabled={chatBusy} onClick={() => { setEditingMessageId(message.id); setChatDraft(message.content); }}>Edit prompt</button><button className="quiet" disabled={chatBusy} onClick={() => { setEditingMessageId(null); setChatDraft(message.content); }}>Reuse prompt</button></>}</div>{message.sources?.map((source, index) => <button key={index} className="source" onClick={() => { if (source.noteId) { const note = workspace.notes.find(item => item.id === source.noteId); setNoteId(source.noteId); setDate(note?.date || todayKey()); setPage('diary'); } else if (source.chatId) setChatId(source.chatId); }}>{source.label}</button>)}</article>)}</div>
+            <form onSubmit={event => { event.preventDefault(); sendQuestion(chatDraft); }}><label htmlFor="chat-question">{editingMessageId ? 'Edit and resend (replaces later replies)' : 'Your prompt'}</label><textarea id="chat-question" name="question" value={chatDraft} onChange={event => setChatDraft(event.target.value)} placeholder="Ask about your diary, files, and chats" /><button className="primary" type="submit" disabled={chatBusy || !chatDraft.trim()}>{chatBusy ? 'Thinking…' : editingMessageId ? 'Save and resend' : 'Send'}</button>{editingMessageId && <button type="button" className="quiet" onClick={() => { setEditingMessageId(null); setChatDraft(''); }}>Cancel edit</button>}</form>
           </div>
         </section>}
+        {account && page === 'locker' && <LockerPage key={account.id} account={account} workspace={workspace} pendingId={pendingLockerId} commit={commit} persist={persistPrivate} moved={() => { setPendingLockerId(null); setChatId(null); }} />}
+        {account && page === 'notebook' && <NotebookPage key={account.id} workspace={workspace} account={account} provider={provider} getWorkspace={() => workspaceRef.current} commit={commit} />}
+        {account && page === 'suggestions' && <section><p className="eyebrow">A thoughtful check-in</p><h1>Small changes. A better everyday.</h1><p className="hint">Honest suggestions from the ordinary notes and tasks you’ve shared with Daybook. Locker content is never included. The AI receives selected evidence, not a complete understanding of your life.</p><div className="metric-row"><article><strong>{workspace.notes.length}</strong><span>Notes to learn from</span></article><article><strong>{dueTasks.length}</strong><span>Open tasks due</span></article><article><strong>0</strong><span>Locker notes shared</span></article></div><article className="paper-card"><h2>A fresh perspective</h2><p>Find one useful next step, supported by your own experiences.</p><button className="primary" disabled={suggestionsBusy || !provider.key.trim()} onClick={generateSuggestions}>{suggestionsBusy ? 'Reviewing your notes…' : 'Get honest suggestions'}</button>{!provider.key.trim() && <p className="hint">Add your AI provider key in Settings first.</p>}{suggestions && <div className="insight-response">{suggestions}</div>}</article></section>}
         {account && page === 'search' && <section><p className="eyebrow">Find anything</p><h1>Search your workspace</h1><p className="hint">Type in the search bar above to jump to a note, task, file, or chat.</p><div className="search-results">{results.map(result => <button className="list-row paper-card" key={result.kind + result.id} onClick={() => { if (result.kind === 'note') { setNoteId(result.id); setDate(result.date || todayKey()); setPage('diary'); } else if (result.kind === 'file' && result.attachment) { const parent = workspace.notes.find(note => note.attachments.some(file => file.id === result.attachment?.id)); setNoteId(parent?.id || null); setDate(parent?.date || todayKey()); setPage('diary'); openPreview(result.attachment); } else if (result.kind === 'task') setPage('tasks'); else { setChatId(result.id); setPage('chat'); } }}><span><small>{result.kind} {result.date || ''}</small><strong>{result.label}</strong><em>{result.excerpt}</em></span><span>→</span></button>)}</div></section>}
         {page === 'settings' && <section><p className="eyebrow">Settings</p><h1>Accounts, AI & backup</h1>
           <div className="settings-grid">

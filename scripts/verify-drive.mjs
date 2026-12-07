@@ -76,4 +76,15 @@ globalThis.fetch = async url => String(url).includes('spaces=appDataFolder')
   ? Response.json({ files: [{ id: 'manifest-id', name: 'daybook-workspace.json' }] })
   : Response.json(workspace);
 assert.equal((await loadWorkspace(account)).manifestId, 'manifest-id');
+const lockedWorkspace = { ...workspace, notes: [], chats: [], tasks: [], deletedTaskIds: [], deletedNoteIds: ['private-note'], locker: { salt: 'salt', iv: 'nonce', ciphertext: 'cipher', updatedAt: '2026-12-07' } };
+let patched;
+globalThis.fetch = async (url, options) => {
+  if (String(url).includes('alt=media')) return Response.json(lockedWorkspace, { headers: { ETag: 'revision-1' } });
+  assert.equal(options.headers.get('If-Match'), 'revision-1');
+  patched = JSON.parse(options.body);
+  return Response.json({});
+};
+await saveWorkspace({ ...account, manifestId: 'manifest-id' }, { ...workspace, notes: [{ id: 'private-note', attachments: [], updatedAt: '2026-12-07' }] });
+assert.equal(patched.notes.length, 0, 'stale active client must not overwrite locked notes');
+assert.equal(patched.locker.ciphertext, 'cipher');
 console.log('Drive upload, hashing, and workspace contract checks passed');

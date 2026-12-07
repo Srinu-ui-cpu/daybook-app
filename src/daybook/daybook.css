@@ -1,6 +1,41 @@
 @import url('https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Playfair+Display:wght@500;600;700&display=swap');
 
 :root { font-family: 'DM Sans', sans-serif; color: #262b28; background: #f7f6f2; }
+button:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 3px solid #a57e3c; outline-offset: 3px; }
+.note-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; margin: 22px 0; }
+.note-tile { text-align: left; color: inherit; min-height: 135px; overflow-wrap: anywhere; }
+.note-tile small { color: #7b806d; font-size: 11px; }
+.note-tile h2 { font-size: 18px; margin: 12px 0 6px; }
+.note-tile p { white-space: pre-wrap; font-size: 13px; margin: 0; color: #637063; }
+.note-tile.active { border-color: #265d4b; box-shadow: inset 0 0 0 1px #265d4b; }
+.day-notes-heading { margin-top: 25px !important; }
+.day-note-list { max-height: 250px; overflow: auto; }
+.notebook-layout { display: grid; grid-template-columns: minmax(220px, 270px) minmax(0, 1fr); gap: 22px; margin-top: 24px; align-items: start; }
+.notebook-layout form, .private-editor label, .pin-card { display: grid; gap: 12px; }
+.notebook-layout form { margin-bottom: 24px; }
+.notebook-layout input:not([type=checkbox]):not([type=file]), .private-editor input, .pin-card input, .helper-settings input[type=password] { width: 100%; border: 1px solid #c6d4c8; border-radius: 8px; padding: 12px; background: #fffefa; }
+.notebook-main textarea, .private-editor textarea { display: block; width: 100%; min-height: 110px; margin: 10px 0 16px; padding: 14px; border: 1px solid #c6d4c8; border-radius: 8px; resize: vertical; background: #fffefa; }
+.notebook-main input[type=file] { display: block; max-width: 230px; font-size: 12px; margin-top: 8px; }
+.source-list { margin: 28px 0; border-top: 1px solid #e5e6df; }
+.source-list article { padding: 18px 0; border-bottom: 1px solid #e5e6df; }
+.source-list label { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-weight: 600; overflow-wrap: anywhere; }
+.source-list small { color: #788475; font-weight: 400; font-size: 11px; }
+.source-list pre { max-height: 280px; overflow: auto; white-space: pre-wrap; font: 13px/1.7 'DM Sans', sans-serif; }
+.source-list summary, .helper-settings summary { cursor: pointer; color: #315642; padding: 10px 0; }
+.helper-settings { margin: 20px 0; }
+.helper-settings label { display: block; margin-top: 14px; }
+.empty-state { text-align: center; padding: 65px 20px; color: #6c7c6a; }
+.empty-state > span { font-size: 48px; color: #9f865d; display: block; margin-bottom: 24px; }
+.pin-card { max-width: 450px; margin: 40px auto; text-align: center; padding: 36px; }
+.pin-card input { text-align: center; letter-spacing: .25em; }
+.locker-symbol { color: #9f865d; font-size: 52px; }
+.private-editor { margin-top: 22px; }
+.private-editor textarea { min-height: 250px; }
+.message-actions { display: flex; gap: 8px; flex-wrap: wrap; padding: 5px 0; }
+.message-actions .quiet { font-size: 11px; padding: 5px 9px; }
+.insight-response { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 900px) { .notebook-layout { grid-template-columns: 1fr; } .rail { overflow-y: auto; } }
+@media (max-width: 600px) { .note-grid { grid-template-columns: 1fr 1fr; gap: 8px; } .note-tile { padding: 14px; } .pin-card { padding: 22px; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: #f7f6f2; color: #262b28; }
 button, input, select, textarea { font: inherit; }

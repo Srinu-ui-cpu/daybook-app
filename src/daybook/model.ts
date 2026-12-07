@@ -11,6 +11,7 @@ export type Attachment = {
 };
 
 export type Note = {
+  locked?: boolean;
   id: string;
   date?: string;
   title: string;
@@ -45,6 +46,13 @@ export type Task = {
 };
 
 export type Workspace = {
+  locker?: { salt: string; iv: string; ciphertext: string; updatedAt: string; ancestors?: string[] };
+  lockerFiles?: Attachment[];
+  deletedLockerFileHashes?: string[];
+  deletedChatIds?: string[];
+  deletedNoteIds?: string[];
+  notebooks?: Notebook[];
+  deletedNotebookIds?: string[];
   version: 1;
   notes: Note[];
   chats: Chat[];
@@ -52,6 +60,9 @@ export type Workspace = {
   deletedTaskIds: string[];
   updatedAt: string;
 };
+
+export type NotebookSource = { id: string; title: string; url?: string; text: string; attachment?: Attachment; updatedAt: string };
+export type Notebook = { id: string; title: string; folderId: string; sources: NotebookSource[]; deletedSourceIds?: string[]; updatedAt: string };
 
 export type Account = {
   id: string;
@@ -103,6 +114,8 @@ export function setWorkspaceDirty(accountId: string, dirty: boolean): void {
 // A reconnect may follow edits that were cached locally after the Drive token
 // expired. Keep those edits and any newer changes made on another device.
 export function mergeWorkspaces(remote: Workspace, local: Workspace): Workspace {
+  const deletedNoteIds = [...new Set([...(remote.deletedNoteIds || []), ...(local.deletedNoteIds || [])])];
+  const deletedChatIds = [...new Set([...(remote.deletedChatIds || []), ...(local.deletedChatIds || [])])];
   const notes = new Map(remote.notes.map(note => [note.id, note]));
   for (const note of local.notes) {
     const other = notes.get(note.id);
@@ -131,8 +144,14 @@ export function mergeWorkspaces(remote: Workspace, local: Workspace): Workspace 
   }
   return {
     version: 1,
-    notes: [...notes.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
-    chats: [...chats.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    notes: [...notes.values()].filter(note => !deletedNoteIds.includes(note.id)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    deletedNoteIds,
+    deletedChatIds,
+    deletedLockerFileHashes: [...new Set([...(remote.deletedLockerFileHashes || []), ...(local.deletedLockerFileHashes || [])])],
+    lockerFiles: [...new Map([...(remote.lockerFiles || []), ...(local.lockerFiles || [])].map(file => [file.hash, file])).values()].filter(file => !remote.deletedLockerFileHashes?.includes(file.hash) && !local.deletedLockerFileHashes?.includes(file.hash)),
+    locker: mergeLocker(remote.locker, local.locker),
+    ...mergeNotebooks(remote, local),
+    chats: [...chats.values()].filter(chat => !deletedChatIds.includes(chat.id)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     tasks: [...tasks.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     deletedTaskIds,
     updatedAt: new Date().toISOString(),
@@ -149,7 +168,30 @@ export function loadCached(accountId: string): Workspace {
 }
 
 export function normalizeWorkspace(workspace: Workspace): Workspace {
-  return { ...workspace, tasks: Array.isArray(workspace.tasks) ? workspace.tasks : [], deletedTaskIds: Array.isArray(workspace.deletedTaskIds) ? workspace.deletedTaskIds : [] };
+  return { ...workspace, notebooks: workspace.notebooks || [], deletedNotebookIds: workspace.deletedNotebookIds || [], deletedNoteIds: workspace.deletedNoteIds || [], tasks: Array.isArray(workspace.tasks) ? workspace.tasks : [], deletedTaskIds: Array.isArray(workspace.deletedTaskIds) ? workspace.deletedTaskIds : [] };
+}
+
+function mergeLocker(remote: Workspace['locker'], local: Workspace['locker']) {
+  if (!remote || !local) return remote || local;
+  if (remote.ciphertext === local.ciphertext) return local;
+  if (local.ancestors?.includes(remote.iv)) return local;
+  if (remote.ancestors?.includes(local.iv)) return remote;
+  throw new Error('Locker changed on another device. Sync stopped to preserve both encrypted versions. Export a backup of this device before reconnecting; do not overwrite either locker.');
+}
+
+function mergeNotebooks(remote: Workspace, local: Workspace) {
+  const deletedNotebookIds = [...new Set([...(remote.deletedNotebookIds || []), ...(local.deletedNotebookIds || [])])];
+  const notebooks = new Map((remote.notebooks || []).map(book => [book.id, book]));
+  for (const book of local.notebooks || []) {
+    const other = notebooks.get(book.id);
+    if (!other) { notebooks.set(book.id, book); continue; }
+    const newest = book.updatedAt >= other.updatedAt ? book : other;
+    const deletedSourceIds = [...new Set([...(other.deletedSourceIds || []), ...(book.deletedSourceIds || [])])];
+    const sources = new Map(other.sources.map(source => [source.id, source]));
+    for (const source of book.sources) { const remote = sources.get(source.id); if (!remote || source.updatedAt >= remote.updatedAt) sources.set(source.id, source); }
+    notebooks.set(book.id, { ...newest, deletedSourceIds, sources: [...sources.values()].filter(source => !deletedSourceIds.includes(source.id)) });
+  }
+  return { deletedNotebookIds, notebooks: [...notebooks.values()].filter(book => !deletedNotebookIds.includes(book.id)) };
 }
 
 export function cacheWorkspace(accountId: string, workspace: Workspace): boolean {
@@ -162,6 +204,7 @@ export function cacheWorkspace(accountId: string, workspace: Workspace): boolean
 }
 
 export function textOf(note: Note): string {
+  if (note.locked) return '';
   return [
     note.title,
     note.body.replace(/\{\{daybook-file:[^}]+\}\}/g, ''),
