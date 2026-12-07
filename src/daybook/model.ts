@@ -12,6 +12,7 @@ export type Attachment = {
 
 export type Note = {
   locked?: boolean;
+  createdAt?: string;
   id: string;
   date?: string;
   title: string;
@@ -28,6 +29,7 @@ export type Message = {
 };
 
 export type Chat = {
+  deletedMessageIds?: string[];
   id: string;
   title: string;
   messages: Message[];
@@ -46,6 +48,8 @@ export type Task = {
 };
 
 export type Workspace = {
+  results?: AIResult[];
+  deletedResultIds?: string[];
   locker?: { salt: string; iv: string; ciphertext: string; updatedAt: string; ancestors?: string[] };
   lockerFiles?: Attachment[];
   deletedLockerFileHashes?: string[];
@@ -63,6 +67,11 @@ export type Workspace = {
 
 export type NotebookSource = { id: string; title: string; url?: string; text: string; attachment?: Attachment; updatedAt: string };
 export type Notebook = { id: string; title: string; folderId: string; sources: NotebookSource[]; deletedSourceIds?: string[]; updatedAt: string };
+
+export type ResultKind = 'insight' | 'suggestion' | 'diary' | 'translation' | 'chat';
+export type AIResult = { id: string; kind: ResultKind; title: string; content: string; theme: 'sage' | 'sand' | 'sky' | 'rose'; noteId?: string; sources?: Message['sources']; createdAt: string; updatedAt: string };
+export type SearchCategory = 'all' | 'text' | 'chat' | 'image' | 'pdf' | 'excel' | 'document' | 'audio' | 'video' | 'task' | 'result' | 'other';
+export type SearchFilters = { from?: string; to?: string; category?: SearchCategory };
 
 export type Account = {
   id: string;
@@ -132,7 +141,8 @@ export function mergeWorkspaces(remote: Workspace, local: Workspace): Workspace 
     const newest = chat.updatedAt >= other.updatedAt ? chat : other;
     const messages = new Map(other.messages.map(message => [message.id, message]));
     for (const message of chat.messages) messages.set(message.id, message);
-    chats.set(chat.id, { ...newest, messages: [...messages.values()] });
+    const deletedMessageIds = [...new Set([...(other.deletedMessageIds || []), ...(chat.deletedMessageIds || [])])];
+    chats.set(chat.id, { ...newest, deletedMessageIds, messages: [...messages.values()].filter(message => !deletedMessageIds.includes(message.id)) });
   }
   const deletedTaskIds = [...new Set([...(remote.deletedTaskIds || []), ...(local.deletedTaskIds || [])])];
   const deleted = new Set(deletedTaskIds);
@@ -151,6 +161,7 @@ export function mergeWorkspaces(remote: Workspace, local: Workspace): Workspace 
     lockerFiles: [...new Map([...(remote.lockerFiles || []), ...(local.lockerFiles || [])].map(file => [file.hash, file])).values()].filter(file => !remote.deletedLockerFileHashes?.includes(file.hash) && !local.deletedLockerFileHashes?.includes(file.hash)),
     locker: mergeLocker(remote.locker, local.locker),
     ...mergeNotebooks(remote, local),
+    ...mergeResults(remote, local),
     chats: [...chats.values()].filter(chat => !deletedChatIds.includes(chat.id)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     tasks: [...tasks.values()].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     deletedTaskIds,
@@ -168,7 +179,14 @@ export function loadCached(accountId: string): Workspace {
 }
 
 export function normalizeWorkspace(workspace: Workspace): Workspace {
-  return { ...workspace, notebooks: workspace.notebooks || [], deletedNotebookIds: workspace.deletedNotebookIds || [], deletedNoteIds: workspace.deletedNoteIds || [], tasks: Array.isArray(workspace.tasks) ? workspace.tasks : [], deletedTaskIds: Array.isArray(workspace.deletedTaskIds) ? workspace.deletedTaskIds : [] };
+  return { ...workspace, results: workspace.results || [], deletedResultIds: workspace.deletedResultIds || [], notebooks: workspace.notebooks || [], deletedNotebookIds: workspace.deletedNotebookIds || [], deletedNoteIds: workspace.deletedNoteIds || [], tasks: Array.isArray(workspace.tasks) ? workspace.tasks : [], deletedTaskIds: Array.isArray(workspace.deletedTaskIds) ? workspace.deletedTaskIds : [] };
+}
+
+function mergeResults(remote: Workspace, local: Workspace) {
+  const deletedResultIds = [...new Set([...(remote.deletedResultIds || []), ...(local.deletedResultIds || [])])];
+  const results = new Map((remote.results || []).map(result => [result.id, result]));
+  for (const result of local.results || []) { const other = results.get(result.id); if (!other || result.updatedAt >= other.updatedAt) results.set(result.id, result); }
+  return { deletedResultIds, results: [...results.values()].filter(result => !deletedResultIds.includes(result.id) && (!result.noteId || ![...(remote.deletedNoteIds||[]),...(local.deletedNoteIds||[])].includes(result.noteId))).sort((a,b) => b.updatedAt.localeCompare(a.updatedAt)) };
 }
 
 function mergeLocker(remote: Workspace['locker'], local: Workspace['locker']) {
@@ -212,46 +230,27 @@ export function textOf(note: Note): string {
   ].join('\n');
 }
 
-export function searchWorkspace(workspace: Workspace, input: string) {
+export function attachmentCategory(file: Attachment): SearchCategory {
+  if (file.mime.startsWith('image/')) return 'image';
+  if (file.mime === 'application/pdf' || /\.pdf$/i.test(file.name)) return 'pdf';
+  if (/\.(xlsx?|csv|ods)$/i.test(file.name) || /spreadsheet|excel/.test(file.mime)) return 'excel';
+  if (/\.(docx?|pptx?|odt|rtf)$/i.test(file.name)) return 'document';
+  if (file.mime.startsWith('audio/')) return 'audio';
+  if (file.mime.startsWith('video/')) return 'video';
+  if (file.mime.startsWith('text/') || /\.(txt|md|json|xml)$/i.test(file.name)) return 'text';
+  return 'other';
+}
+
+export function searchWorkspace(workspace: Workspace, input: string, filters: SearchFilters = {}) {
   const query = input.trim().toLocaleLowerCase();
-  if (!query) return [];
-  return [
-    ...workspace.notes.map(note => ({
-      id: note.id,
-      kind: 'note' as const,
-      label: note.title,
-      date: note.date,
-      excerpt: textOf(note).slice(0, 180),
-      content: textOf(note),
-      attachment: undefined as Attachment | undefined,
-    })),
-    ...workspace.notes.flatMap(note => note.attachments.map(attachment => ({
-      id: `${note.id}:${attachment.id}`,
-      kind: 'file' as const,
-      label: attachment.name,
-      date: note.date,
-      excerpt: attachment.description?.slice(0, 180) || attachment.extractedText?.slice(0, 180) || `Attached to ${note.title}`,
-      content: `${attachment.name}\n${attachment.description || ''}\n${attachment.extractedText || ''}`,
-      attachment,
-    }))),
-    ...workspace.chats.map(chat => ({
-      id: chat.id,
-      kind: 'chat' as const,
-      label: chat.title,
-      date: undefined,
-      excerpt: chat.messages.map(message => message.content).join(' ').slice(0, 180),
-      content: chat.messages.map(message => message.content).join(' '),
-      attachment: undefined as Attachment | undefined,
-    })),
-    ...(workspace.tasks || []).map(task => ({
-      id: task.id,
-      kind: 'task' as const,
-      label: task.title,
-      date: task.date,
-      excerpt: `${task.label} · ${task.completedAt ? 'Completed' : 'Open'}`,
-      content: `${task.title} ${task.label}`,
-      attachment: undefined as Attachment | undefined,
-    })),
-  ].filter(item => item.content.toLocaleLowerCase().includes(query))
-    .sort((a, b) => a.content.toLocaleLowerCase().indexOf(query) - b.content.toLocaleLowerCase().indexOf(query));
+  const notes = workspace.notes.filter(note => !note.locked);
+  const items = [
+    ...notes.map(note => ({ id: note.id, kind: 'note' as const, category: 'text' as SearchCategory, label: note.title, date: note.date || note.updatedAt.slice(0,10), excerpt: textOf(note).slice(0,180), content: textOf(note), attachment: undefined as Attachment | undefined })),
+    ...notes.flatMap(note => note.attachments.map(attachment => ({ id: `${note.id}:${attachment.id}`, kind: 'file' as const, category: attachmentCategory(attachment), label: attachment.name, date: note.date || note.updatedAt.slice(0,10), excerpt: attachment.description?.slice(0,180) || attachment.extractedText?.slice(0,180) || `Attached to ${note.title}`, content: `${attachment.name}\n${attachment.description || ''}\n${attachment.extractedText || ''}`, attachment }))),
+    ...workspace.chats.map(chat => ({ id: chat.id, kind: 'chat' as const, category: 'chat' as SearchCategory, label: chat.title, date: chat.updatedAt.slice(0,10), excerpt: chat.messages.map(message => message.content).join(' ').slice(0,180), content: `${chat.title} ${chat.messages.map(message => message.content).join(' ')}`, attachment: undefined as Attachment | undefined })),
+    ...(workspace.tasks || []).map(task => ({ id: task.id, kind: 'task' as const, category: 'task' as SearchCategory, label: task.title, date: task.date, excerpt: `${task.label} · ${task.completedAt ? 'Completed' : 'Open'}`, content: `${task.title} ${task.label}`, attachment: undefined as Attachment | undefined })),
+    ...(workspace.results || []).map(result => ({ id: result.id, kind: 'result' as const, category: 'result' as SearchCategory, label: result.title, date: result.createdAt.slice(0,10), excerpt: result.content.slice(0,180), content: `${result.title} ${result.content}`, attachment: undefined as Attachment | undefined })),
+  ];
+  return items.filter(item => (!query || item.content.toLocaleLowerCase().includes(query)) && (!filters.category || filters.category === 'all' || item.category === filters.category) && (!filters.from || item.date >= filters.from) && (!filters.to || item.date <= filters.to))
+    .sort((a,b) => query ? a.content.toLocaleLowerCase().indexOf(query) - b.content.toLocaleLowerCase().indexOf(query) : b.date.localeCompare(a.date));
 }

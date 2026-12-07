@@ -3,7 +3,7 @@ import type { Account, Note, Workspace } from './model';
 import { createLocker, unlockLocker, sealLocker, moveToLocker } from './locker';
 import { downloadFile, hashFile, uploadFile, deletePrivateFile, saveBlob } from './drive';
 
-export default function LockerPage({ workspace, account, pendingId, privacyBusy, commit, persist, moved }: { workspace: Workspace; account: Account; pendingId: string | null; privacyBusy: boolean; commit(workspace: Workspace): void; persist(workspace: Workspace): Promise<Workspace>; moved(): void }) {
+export default function LockerPage({ workspace, account, pendingId, privacyBusy, onBusy, commit, persist, moved }: { workspace: Workspace; account: Account; pendingId: string | null; privacyBusy: boolean; onBusy?(busy:boolean):void; commit(workspace: Workspace): void; persist(workspace: Workspace): Promise<Workspace>; moved(): void }) {
   const [pin, setPin] = useState('');
   const [notes, setNotes] = useState<Note[]>([]);
   const [key, setKey] = useState<CryptoKey | null>(null);
@@ -25,7 +25,7 @@ export default function LockerPage({ workspace, account, pendingId, privacyBusy,
     window.addEventListener('pointerdown', idle); window.addEventListener('keydown', idle); idle();
     return () => { generation.current++; document.removeEventListener('visibilitychange', hidden); window.removeEventListener('pointerdown', idle); window.removeEventListener('keydown', idle); clearTimeout(timer.current); };
   }, []);
-  async function run(action: () => Promise<void>) { setBusy(true); setError(''); try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Locker operation failed.'); } finally { setBusy(false); } }
+  async function run(action: () => Promise<void>) { setBusy(true); onBusy?.(true); setError(''); try { await action(); } catch (cause) { setError(cause instanceof Error ? cause.message : 'Locker operation failed.'); } finally { setBusy(false); onBusy?.(false); } }
   async function open() {
     const current = generation.current;
     if (workspace.locker) { const result = await unlockLocker(pin, workspace.locker); if (current !== generation.current || document.hidden) return; openedRevision.current = workspace.locker.iv; setKey(result.key); setNotes(result.notes); }
@@ -68,6 +68,8 @@ export default function LockerPage({ workspace, account, pendingId, privacyBusy,
     next.locker = await sealLocker(key, [...notes, privateNote], workspace.locker);
     // Clear old AI excerpts too; providers cannot retract content already sent before locking.
     next.chats = [];
+    next.results = [];
+    next.deletedResultIds = [...new Set([...(workspace.deletedResultIds || []), ...(workspace.results || []).map(result=>result.id)])];
     next.deletedChatIds = [...new Set([...(workspace.deletedChatIds || []), ...workspace.chats.map(chat => chat.id)])];
     next.lockerFiles = [...(workspace.lockerFiles || []), ...registry];
     openedRevision.current = next.locker.iv;
@@ -89,7 +91,7 @@ export default function LockerPage({ workspace, account, pendingId, privacyBusy,
     {error && <p role="alert" className="error">{error}</p>}
     {!key ? <form className="paper-card pin-card" onSubmit={event => { event.preventDefault(); run(open); }}><span className="locker-symbol" aria-hidden="true">▣</span><h2>{workspace.locker ? 'Unlock your locker' : 'Create your private locker'}</h2><p>Use at least 8 digits. A longer PIN offers better protection. There is no PIN recovery; keep it safe.</p><input autoComplete="off" type="password" inputMode="numeric" aria-label="Locker PIN" value={pin} onChange={event => setPin(event.target.value)} required minLength={8} /><button className="primary" disabled={busy}>{busy ? 'Opening…' : workspace.locker ? 'Unlock' : 'Create locker'}</button></form> : <>
       <div className="heading-actions"><button className="primary" disabled={busy || !!draft} onClick={() => setDraft({ id: crypto.randomUUID(), title: '', body: '', attachments: [], locked: true, updatedAt: new Date().toISOString() })}>＋ Private note</button><button className="quiet" onClick={lock}>Lock now</button></div>
-      {pendingId && <div className="paper-card"><h2>Move diary to locker</h2><p>The note and its attachments will be encrypted. Existing chats will be cleared to remove old excerpts. Content previously sent to a provider cannot be recalled.</p><button className="primary" disabled={busy || privacyBusy} onClick={() => run(move)}>{busy ? 'Encrypting…' : 'Encrypt and move'}</button></div>}
+      {pendingId && <div className="paper-card"><h2>Move diary to locker</h2><p>The note and its attachments will be encrypted. Existing chats and saved AI results will be cleared to remove old excerpts. Content previously sent to a provider cannot be recalled.</p><button className="primary" disabled={busy || privacyBusy} onClick={() => run(move)}>{busy ? 'Encrypting…' : 'Encrypt and move'}</button></div>}
       <div className="note-grid">{notes.map(note => <button className="paper-card note-tile" key={note.id} disabled={busy} onClick={() => { setSelected(note.id); setDraft(note); }}><small>{note.date || 'Private note'}</small><h2>{note.title || 'Untitled'}</h2><p>{note.body.slice(0, 150)}</p></button>)}</div>
       {draft && <form className="paper-card private-editor" onSubmit={event => { event.preventDefault(); run(() => save([...notes.filter(note => note.id !== draft.id), { ...draft, updatedAt: new Date().toISOString() }])); }}><label>Title<input value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })} /></label><label>Private text<textarea value={draft.body} onChange={event => setDraft({ ...draft, body: event.target.value })} /></label>{draft.attachments.map(file => <button type="button" className="quiet" key={file.id} onClick={() => run(() => download(draft, file.id))}>Download {file.name}</button>)}<div className="heading-actions"><button className="primary" disabled={busy}>Save encrypted</button><button type="button" className="quiet" onClick={() => setDraft(null)}>Cancel</button>{selected && <button type="button" className="quiet" disabled={busy} onClick={() => { if (confirm('Delete this private note?')) run(() => save(notes.filter(note => note.id !== draft.id))); }}>Delete note</button>}</div></form>}
     </>}

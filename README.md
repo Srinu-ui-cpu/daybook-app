@@ -64,6 +64,6 @@ The hidden Drive app data folder is hidden from normal Drive browsing, but it is
 The Vercel project is linked to this repository's `main` branch and deploys on push. The build command is `npm run build` and the output directory is `dist`. Production uses `https://daybook-app-s-bb1a.vercel.app`.
 
 
-## Locker, Notebook and reliability upgrade
+## Diary and AI result upgrade
 
-See [UPGRADE.md](./UPGRADE.md) for one-click browser tools (no script/token), saved BYOK/custom-provider settings, hosted source imports, privacy boundaries and validation.
+See [UPGRADE.md](./UPGRADE.md) for live diary voice, translation, saved formatted AI results, search filters, saved BYOK/custom-provider settings, privacy and validation.

@@ -1,4 +1,4 @@
-import { Account, Attachment, Workspace, cacheWorkspace, emptyWorkspace, loadCached, normalizeWorkspace, mergeWorkspaces } from './model';
+import { Account, Attachment, Workspace, emptyWorkspace, loadCached, normalizeWorkspace, mergeWorkspaces } from './model';
 import { createSHA256 } from 'hash-wasm';
 
 type GoogleTokenResponse = { access_token?: string; expires_in?: number; scope?: string; error?: string; error_description?: string };

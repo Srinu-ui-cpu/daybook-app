@@ -5,14 +5,15 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc && vite build",
+    "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test:drive": "node scripts/verify-drive.mjs",
     "test:auth": "node scripts/verify-auth.mjs",
     "test:features": "node scripts/verify-features.mjs",
     "test:private": "node scripts/verify-private-features.mjs",
     "test:backup": "node scripts/verify-backup.mjs",
-    "test:browser": "node scripts/verify-browser-features.mjs"
+    "test:browser": "node scripts/verify-browser-features.mjs",
+    "test:diary": "node scripts/verify-diary.mjs"
   },
   "dependencies": {
     "@huggingface/transformers": "^3.8.1",
@@ -22,6 +23,8 @@
     "pdfjs-dist": "^6.5.438",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
