@@ -1,4 +1,5 @@
 async (page) => {
+  await page.setViewportSize({width:1440,height:1000});
   const day = new Date().toLocaleDateString('en-CA');
   const now = new Date().toISOString();
   const pdf = { id:'pdf',name:'report.pdf',mime:'application/pdf',driveId:'pdf-file',hash:'pdf',size:1 };
