@@ -47,7 +47,7 @@ If Google reports `Error 400: origin_mismatch`, check that the exact browser ori
 
 ## AI and storage
 
-Enter a Gemini, OpenAI, or Groq key in Settings. The key stays in browser session storage and is sent directly to that provider. The app sends retrieved diary, file, task, and chat excerpts to the selected model. Changing models uses the same local retrieval index. Provider policies apply to content sent to them.
+Enter a Gemini, OpenAI, or Groq key in Settings. Keys persist on this device, scoped to the connected Google account, and are sent directly to the selected provider. Custom OpenAI-compatible providers are also supported. The app sends retrieved diary, file, task, and chat excerpts to the selected model. Changing models uses the same local retrieval index. Provider policies apply to content sent to them.
 
 The provider model list reflects what its API returns for your key. It does not establish that every model is free: free quotas and billing vary by provider and account. Daybook highlights Gemini 2.5 Flash and Flash-Lite as documented free-tier choices and links to each provider's current pricing or limits. OpenAI API usage is generally billed.
 
@@ -66,4 +66,4 @@ The Vercel project is linked to this repository's `main` branch and deploys on p
 
 ## Locker, Notebook and reliability upgrade
 
-See [UPGRADE.md](./UPGRADE.md) for features, local helper setup, privacy boundaries, supported formats, model research and validation.
+See [UPGRADE.md](./UPGRADE.md) for one-click browser tools (no script/token), saved BYOK/custom-provider settings, hosted source imports, privacy boundaries and validation.

@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "api/sources.py": {
+      "maxDuration": 300,
+      "excludeFiles": "{node_modules/**,dist/**,src/**,local-helper/**,scripts/**,output/**,.git/**,.21st/**}"
+    }
+  }
+}

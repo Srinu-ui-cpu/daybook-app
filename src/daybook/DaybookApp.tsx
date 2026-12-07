@@ -9,6 +9,7 @@ import './daybook.css';
 import LockerPage from './LockerPage';
 import NotebookPage from './NotebookPage';
 import { localTranscribe } from './local';
+import { loadProviderProfile, providerEndpoint, clearProviders } from './providers';
 
 type Page = 'today' | 'tasks' | 'insights' | 'diary' | 'chat' | 'search' | 'settings' | 'locker' | 'notebook' | 'suggestions';
 
@@ -18,6 +19,7 @@ const modelDefaults: Record<Provider, string> = {
   gemini: 'gemini-2.5-flash',
   openai: 'gpt-4o-mini',
   groq: 'llama-3.3-70b-versatile',
+  custom: '',
 };
 
 function knownAccounts(): { id: string; email: string; name: string }[] {
@@ -86,6 +88,8 @@ export default function DaybookApp() {
   const [customLanguage, setCustomLanguage] = useState('');
   const [listening, setListening] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
+  const [deviceStatus, setDeviceStatus] = useState('Preparing on-device speech…');
+  useEffect(() => { const listener = (event: Event) => setDeviceStatus((event as CustomEvent<string>).detail); window.addEventListener('daybook-inference', listener); return () => window.removeEventListener('daybook-inference', listener); }, []);
   const [voiceMode, setVoiceMode] = useState<'browser' | 'ai' | 'local'>('browser');
   const [pendingLockerId, setPendingLockerId] = useState<string | null>(null);
   const [chatDraft, setChatDraft] = useState('');
@@ -249,6 +253,7 @@ export default function DaybookApp() {
     notifyAccount(ready);
     setSavedAccounts(knownAccounts());
     setAccount(ready);
+    setProvider(loadProvider(ready.id));
     setWorkspace(workspace);
     workspaceRef.current = workspace;
     cacheWorkspace(ready.id, workspace);
@@ -296,6 +301,7 @@ export default function DaybookApp() {
         if (!response.ok) throw new Error('Could not remove the saved server session. Try again.');
       }
       forgetServerAccount(item.id);
+      clearProviders(item.id);
       localStorage.removeItem(cacheKey(item.id));
       localStorage.removeItem(workspaceDirtyKey(item.id));
       const remaining = knownAccounts().filter(saved => saved.id !== item.id);
@@ -311,6 +317,7 @@ export default function DaybookApp() {
       setSavedAccounts(remaining);
       if (account?.id === item.id) {
         setAccount(null);
+        setProvider({ provider: 'gemini', key: '', model: modelDefaults.gemini });
         setWorkspace(emptyWorkspace());
         workspaceRef.current = emptyWorkspace();
         setNoteId(null);
@@ -364,17 +371,22 @@ export default function DaybookApp() {
     }
   }
 
+  function persistProvider(next: ProviderSettings) {
+    try { saveProvider(next, account?.id); }
+    catch { setError('Your key works for this page, but browser storage is unavailable. It could not be saved for your next visit.'); }
+  }
+
   async function discoverModels(settings: ProviderSettings) {
     if (!settings.key.trim()) { setModels([]); setModelStatus('Add a key to load models available to this account.'); return; }
     setModelStatus('Checking provider and loading models…');
     try {
-      const url = settings.provider === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000' : settings.provider === 'groq' ? 'https://api.groq.com/openai/v1/models' : 'https://api.openai.com/v1/models';
+      const url = settings.provider === 'gemini' ? 'https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000' : providerEndpoint(settings, 'models');
       const response = await fetch(url, { headers: settings.provider === 'gemini' ? { 'x-goog-api-key': settings.key } : { Authorization: `Bearer ${settings.key}` } });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error?.message || 'The provider rejected this key.');
       const list: string[] = settings.provider === 'gemini'
         ? (data.models || []).filter((item: { supportedGenerationMethods?: string[]; name: string }) => item.supportedGenerationMethods?.includes('generateContent') && item.name.startsWith('models/gemini-')).map((item: { name: string }) => item.name.replace('models/', ''))
-        : (data.data || []).filter((item: { id: string }) => settings.provider === 'groq' ? !/whisper|orpheus|guard|tts|embed|vision/i.test(item.id) : /^gpt-|^o\d|^chatgpt-/i.test(item.id)).map((item: { id: string }) => item.id);
+        : (data.data || []).filter((item: { id: string }) => settings.provider === 'groq' ? !/whisper|orpheus|guard|tts|embed|vision/i.test(item.id) : settings.provider === 'custom' || /^gpt-|^o\d|^chatgpt-/i.test(item.id)).map((item: { id: string }) => item.id);
       setModels([...new Set(list)].sort());
       setModelStatus(`${list.length} models returned by ${settings.provider}. Gemini 2.5 Flash and Flash-Lite have documented free tiers; Groq free-plan access depends on your account. OpenAI API models are generally billed.`);
     } catch (cause) {
@@ -573,11 +585,12 @@ export default function DaybookApp() {
       SpeechRecognition?: new () => any;
       webkitSpeechRecognition?: new () => any;
     }).SpeechRecognition || (window as unknown as { webkitSpeechRecognition?: new () => any }).webkitSpeechRecognition;
+    const useDevice = voiceMode === 'local' || (!SpeechRecognition && voiceMode === 'browser');
     const target = activeNote || createNote();
     voiceNoteId.current = target.id;
     setError('');
     if (voiceMode !== 'browser' || !SpeechRecognition) {
-      if (voiceMode !== 'local' && !provider.key.trim()) { setError('Browser dictation is unavailable. Choose Local Whisper and connect the helper in Notebook, or add an AI key in Settings.'); return; }
+      if (!useDevice && !provider.key.trim()) { setError('Browser dictation is unavailable. Choose On-device Whisper, or add an AI key in Settings.'); return; }
       if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { setError('Microphone recording is unavailable in this browser.'); return; }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -594,7 +607,7 @@ export default function DaybookApp() {
             if (blob.size < 500) throw new Error('No speech was recorded. Try again and speak near the microphone.');
             const extension = blob.type.includes('mp4') ? 'm4a' : 'webm';
             const file = new File([blob], `dictation.${extension}`, { type: blob.type });
-            const words = voiceMode === 'local' ? await localTranscribe(file) : await transcribeAudio(file, provider);
+            const words = useDevice ? await localTranscribe(file, false, language === 'other' ? customLanguage || 'en' : language) : await transcribeAudio(file, provider);
             if (!words.trim()) throw new Error('No words were detected. Try again or choose another language.');
             appendDictation(words);
             setToast('Speech added to your diary. Please review the transcript.');
@@ -621,7 +634,7 @@ export default function DaybookApp() {
       }
       setVoiceDraft(interim.trim());
     };
-    service.onerror = (event: { error: string }) => { const message = event.error === 'not-allowed' ? 'Microphone permission was denied. Allow microphone access in browser site settings.' : event.error === 'network' ? 'The browser speech service could not connect. Choose Local Whisper or AI transcription.' : `Voice typing: ${event.error}. Choose Local Whisper or AI transcription if this browser service is unavailable.`; setError(message); setListening(false); };
+    service.onerror = (event: { error: string }) => { const message = event.error === 'not-allowed' ? 'Microphone permission was denied. Allow microphone access in browser site settings.' : event.error === 'network' ? 'The browser speech service could not connect. Choose On-device Whisper or AI transcription.' : `Voice typing: ${event.error}. Choose On-device Whisper or AI transcription if this browser service is unavailable.`; setError(message); setListening(false); };
     service.onend = () => { setListening(false); recognition.current = null; };
     try { service.start(); recognition.current = service; setListening(true); setToast('Listening. Final words appear in your diary.'); }
     catch (cause) { setError(cause instanceof Error ? cause.message : 'Could not start microphone.'); }
@@ -825,11 +838,12 @@ export default function DaybookApp() {
                   <option value="en-IN">English (India)</option><option value="hi-IN">Hindi</option><option value="te-IN">Telugu</option><option value="en-US">English (US)</option><option value="es-ES">Spanish</option><option value="fr-FR">French</option><option value="de-DE">German</option><option value="ja-JP">Japanese</option><option value="ar-SA">Arabic</option><option value="other">Other language</option>
                 </select>
                 {language === 'other' && <input className="locale-input" aria-label="Language code" placeholder="Language code, e.g. ta-IN" value={customLanguage} onChange={event => setCustomLanguage(event.target.value)} />}
-                <select aria-label="Voice typing method" value={voiceMode} onChange={event => setVoiceMode(event.target.value as 'browser' | 'ai' | 'local')}><option value="browser">Live browser voice</option><option value="ai">AI transcription</option><option value="local">Local Whisper (private)</option></select>
+                <select aria-label="Voice typing method" value={voiceMode} onChange={event => setVoiceMode(event.target.value as 'browser' | 'ai' | 'local')}><option value="browser">Live browser voice</option><option value="ai">AI transcription</option><option value="local">On-device Whisper (no setup)</option></select>
                 <button className="quiet" disabled={voiceBusy} onClick={listening ? stopVoice : startVoice}>{voiceBusy ? 'Transcribing…' : listening ? '■ Stop voice typing' : '● Voice typing'}</button>
               </div>
               {activeNote && <button className="quiet" disabled={listening || voiceBusy || chatBusy || !!transfer} onClick={() => { stopVoice(); setPendingLockerId(activeNote.id); setDiaryAIResponse(''); setSuggestions(''); setInsight(''); setNoteId(null); setPage('locker'); }}>Move to locker</button>}<div className="diary-ai-actions"><span>AI for this entry</span><button className="quiet" onClick={() => runDiaryAI('summarize')}>Summarize</button><button className="quiet" onClick={() => runDiaryAI('connections')}>Find connections</button><button className="quiet" onClick={() => runDiaryAI('rewrite')}>Improve writing</button></div>
               {diaryAIResponse && <div className="diary-ai-result"><strong>AI response</strong><p>{diaryAIResponse}</p><button className="quiet" onClick={() => updateNote({ body: `${activeNote?.body || ''}\n\n${diaryAIResponse}` })}>Add to note</button></div>}
+              {voiceBusy && <p className="hint" role="status">{deviceStatus}</p>}
               {voiceDraft && <div className="voice-review"><strong>Live transcript</strong><p>Final phrases enter your diary automatically. Correct any words in the editor.</p><textarea value={voiceDraft} onChange={event => setVoiceDraft(event.target.value)} /><button className="primary" onClick={applyVoice}>Insert remaining words</button><button className="quiet" onClick={() => setVoiceDraft('')}>Discard</button></div>}
               <div className="attachments">
                 {activeNote?.attachments.filter(file => !activeNote.body.includes(`{{daybook-file:${file.id}}}`)).map(file => <button key={file.id} className="attachment" onClick={() => openPreview(file)}>{file.thumbnail ? <img src={file.thumbnail} alt="" /> : <b aria-hidden="true">▧</b>}<span>{file.name}<small>{(file.size / 1024).toFixed(0)} KB</small></span></button>)}
@@ -858,7 +872,7 @@ export default function DaybookApp() {
         {page === 'settings' && <section><p className="eyebrow">Settings</p><h1>Accounts, AI & backup</h1>
           <div className="settings-grid">
             <article className="paper-card"><h2>Google Drive</h2><p>Connect each account to its own private workspace. Your diary and files stay in that account’s Drive.</p><button className="primary" onClick={() => connect()}>{account ? 'Add Google account' : 'Connect Google'}</button>{savedAccounts.map(item => <div className="account-entry" key={item.id}><button className="account-select" onClick={() => connect(item.email)}>{item.email}<span>{account?.id === item.id ? 'Active' : 'Connect'}</span></button><button className="account-remove" aria-label={`Remove ${item.email} from Daybook`} title={`Remove ${item.email}`} onClick={() => removeAccount(item)}><TrashIcon /></button></div>)}{account?.folderId && <a href={`https://drive.google.com/drive/folders/${account.folderId}`} target="_blank" rel="noreferrer">Open visible Daybook folder ↗</a>}<p className="hint">Removing an account here disconnects it from this device. Its Drive data remains available when you connect it again.</p></article>
-            <article className="paper-card"><h2>AI provider</h2><p>Your key stays in this browser session. Daybook detects familiar key formats; you can change the provider if needed.</p><label className="field-label" htmlFor="api-key">Paste API key</label><input id="api-key" type="password" autoComplete="off" value={provider.key} onChange={event => { const key = event.target.value; const detected = providerForKey(key); const next = { ...provider, key, provider: detected || provider.provider, model: detected && detected !== provider.provider ? modelDefaults[detected] : provider.model }; setProvider(next); saveProvider(next); setModels([]); setModelStatus(detected ? `Detected ${detected}. Load models to verify the key.` : 'Choose a provider for this key.'); }} onBlur={() => { if (provider.key.trim() && !models.length) discoverModels(provider); }} /><label className="field-label">Provider</label><select aria-label="AI provider" value={provider.provider} onChange={event => { const next = { provider: event.target.value as Provider, key: provider.key, model: modelDefaults[event.target.value as Provider] }; setProvider(next); saveProvider(next); setModels([]); }}><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="groq">Groq</option></select><button className="quiet" disabled={!provider.key.trim()} onClick={() => discoverModels(provider)}>Load available models</button><p className="hint" role="status">{modelStatus || 'Models are loaded directly from your provider. Free access and pricing depend on your account.'}</p><label className="field-label" htmlFor="model">Selected model</label><input id="model" list="available-models" value={provider.model} onChange={event => { const next = { ...provider, model: event.target.value }; setProvider(next); saveProvider(next); }} /><datalist id="available-models">{models.map(model => <option key={model} value={model} />)}</datalist>{models.length > 0 && <div className="model-chips">{models.map(model => <button key={model} className={provider.model === model ? 'active' : ''} onClick={() => { const next = { ...provider, model }; setProvider(next); saveProvider(next); }}>{model}{provider.provider === 'gemini' && ['gemini-2.5-flash', 'gemini-2.5-flash-lite'].includes(model) ? ' · documented free tier' : ''}</button>)}</div>}<a href={provider.provider === 'gemini' ? 'https://ai.google.dev/gemini-api/docs/pricing' : provider.provider === 'groq' ? 'https://console.groq.com/docs/rate-limits' : 'https://platform.openai.com/pricing'} target="_blank" rel="noreferrer">Check current model pricing and limits ↗</a><button className="quiet" onClick={() => { const next = { ...provider, key: '' }; setProvider(next); saveProvider(next); setModels([]); }}>Remove key</button></article>
+            <article className="paper-card"><h2>AI provider</h2><p>Your key is saved on this device for your Google account. Daybook detects familiar key formats; you can change the provider if needed.</p><p className="hint">Keys are saved on this device for your connected account. Anyone with access to this browser may use them. Avoid saving keys on shared devices.</p><label className="field-label" htmlFor="api-key">Paste API key</label><input id="api-key" type="password" autoComplete="off" value={provider.key} onChange={event => { const key = event.target.value; const detected = provider.provider === 'custom' ? null : providerForKey(key); const next = { ...provider, key, provider: detected || provider.provider, model: detected && detected !== provider.provider ? modelDefaults[detected] : provider.model }; setProvider(next); persistProvider(next); setModels([]); setModelStatus(detected ? `Detected ${detected}. Load models to verify the key.` : 'Choose a provider for this key.'); }} onBlur={() => { if (provider.key.trim() && !models.length) discoverModels(provider); }} /><label className="field-label">Provider</label><select aria-label="AI provider" value={provider.provider} onChange={event => { const next = loadProviderProfile(event.target.value as Provider, account?.id); setProvider(next); persistProvider(next); setModels([]); }}><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="groq">Groq</option><option value="custom">Custom (OpenAI-compatible)</option></select>{provider.provider === 'custom' && <><label className="field-label" htmlFor="custom-base-url">API base URL</label><input id="custom-base-url" type="url" placeholder="https://your-provider.example/v1" value={provider.baseUrl || ''} onChange={event => { const next = { ...provider, baseUrl: event.target.value }; setProvider(next); persistProvider(next); setModels([]); }} /><p className="hint">Use an OpenAI-compatible API. The provider must allow requests from this website (CORS).</p></>}<button className="quiet" disabled={!provider.key.trim()} onClick={() => discoverModels(provider)}>Load available models</button><p className="hint" role="status">{modelStatus || 'Models are loaded directly from your provider. Free access and pricing depend on your account.'}</p><label className="field-label" htmlFor="model">Selected model</label><input id="model" list="available-models" value={provider.model} onChange={event => { const next = { ...provider, model: event.target.value }; setProvider(next); persistProvider(next); }} /><datalist id="available-models">{models.map(model => <option key={model} value={model} />)}</datalist>{models.length > 0 && <div className="model-chips">{models.map(model => <button key={model} className={provider.model === model ? 'active' : ''} onClick={() => { const next = { ...provider, model }; setProvider(next); persistProvider(next); }}>{model}{provider.provider === 'gemini' && ['gemini-2.5-flash', 'gemini-2.5-flash-lite'].includes(model) ? ' · documented free tier' : ''}</button>)}</div>}<a href={provider.provider === 'gemini' ? 'https://ai.google.dev/gemini-api/docs/pricing' : provider.provider === 'groq' ? 'https://console.groq.com/docs/rate-limits' : 'https://platform.openai.com/pricing'} target="_blank" rel="noreferrer">Check current model pricing and limits ↗</a><button className="quiet" onClick={() => { const next = { ...provider, key: '' }; setProvider(next); persistProvider(next); setModels([]); }}>Remove key</button><button className="quiet" onClick={() => { clearProviders(account?.id); setProvider({ ...provider, key: '' }); setModels([]); setToast('Saved provider keys removed from this device.'); }}>Remove all saved keys</button></article>
             <article className="paper-card"><h2>Encrypted backup</h2><p>Download your notes, chats, links, and original files. Restore them to the connected account.</p><label className="field-label" htmlFor="passphrase">Backup passphrase</label><input id="passphrase" type="password" value={passphrase} onChange={event => setPassphrase(event.target.value)} /><button className="primary" disabled={!account} onClick={makeBackup}>Download encrypted backup</button><label className="field-label" htmlFor="restore-file">Restore backup file</label><input id="restore-file" type="file" accept=".daybook" onChange={event => setRestoreFile(event.target.files?.[0] || null)} /><button className="quiet" disabled={!account || !restoreFile} onClick={importBackup}>Restore into {account?.email || 'connected account'}</button></article>
           </div>
         </section>}

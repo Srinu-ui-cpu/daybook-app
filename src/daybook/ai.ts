@@ -2,31 +2,18 @@ import { Chat, Note, Workspace, textOf } from './model';
 import JSZip from 'jszip';
 import { requestAI } from './request';
 import { rankPassages } from './retrieval';
-import { localRequest, localSettings } from './local';
+import { localRequest } from './local';
 
-export type Provider = 'openai' | 'gemini' | 'groq';
+import { ProviderSettings, providerEndpoint } from './providers';
+export { loadProvider, saveProvider } from './providers';
+export type { Provider, ProviderSettings } from './providers';
 
-export type ProviderSettings = {
-  provider: Provider;
-  key: string;
-  model: string;
-};
-
-export function providerForKey(key: string): Provider | null {
+export function providerForKey(key: string) {
   const value = key.trim();
-  if (value.startsWith('gsk_')) return 'groq';
-  if (value.startsWith('AIza') || value.startsWith('AQ.')) return 'gemini';
-  if (value.startsWith('sk-')) return 'openai';
+  if (value.startsWith('gsk_')) return 'groq' as const;
+  if (value.startsWith('AIza') || value.startsWith('AQ.')) return 'gemini' as const;
+  if (value.startsWith('sk-')) return 'openai' as const;
   return null;
-}
-
-export function loadProvider(): ProviderSettings {
-  const raw = sessionStorage.getItem('daybook:provider');
-  return raw ? JSON.parse(raw) as ProviderSettings : { provider: 'gemini', key: '', model: 'gemini-2.5-flash' };
-}
-
-export function saveProvider(settings: ProviderSettings): void {
-  sessionStorage.setItem('daybook:provider', JSON.stringify(settings));
 }
 
 async function makeOcrWorker() {
@@ -58,12 +45,10 @@ export async function transcribeAudio(file: File, settings: ProviderSettings): P
     });
     return result.candidates?.[0]?.content?.parts?.map((part: { text?: string }) => part.text || '').join('') || '';
   }
-  const endpoint = settings.provider === 'openai'
-    ? 'https://api.openai.com/v1/audio/transcriptions'
-    : 'https://api.groq.com/openai/v1/audio/transcriptions';
+  const endpoint = providerEndpoint(settings, 'audio/transcriptions');
   const form = new FormData();
   form.append('file', file);
-  form.append('model', settings.provider === 'openai' ? 'gpt-4o-mini-transcribe' : 'whisper-large-v3-turbo');
+  form.append('model', settings.provider === 'openai' ? 'gpt-4o-mini-transcribe' : settings.provider === 'groq' ? 'whisper-large-v3-turbo' : 'whisper-1');
   const result = await requestAI(endpoint, { method: 'POST', headers: { Authorization: `Bearer ${settings.key}` }, body: form });
   return result.text || '';
 }
@@ -169,7 +154,7 @@ export async function askLibrary(
   sourceLimit = 8,
 ) {
   if (!settings.key.trim()) throw new Error('Add your provider key in Settings first.');
-  const semantic = sourceLimit === 8 && localSettings().token && sessionStorage.getItem('daybook:local-semantic') === '1';
+  const semantic = sourceLimit === 8 && sessionStorage.getItem('daybook:local-semantic') === '1';
   let sources = relevantSources(workspace, question, chat.id, semantic ? 32 : sourceLimit);
   if (semantic) {
     try {
@@ -190,7 +175,7 @@ export async function askLibrary(
     });
     answer = result.candidates?.[0]?.content?.parts?.map((part: { text?: string }) => part.text || '').join('') || '';
   } else {
-    const endpoint = settings.provider === 'openai' ? 'https://api.openai.com/v1/chat/completions' : 'https://api.groq.com/openai/v1/chat/completions';
+    const endpoint = providerEndpoint(settings, 'chat/completions');
     const result = await requestAI(endpoint, {
       method: 'POST',
       headers: { Authorization: `Bearer ${settings.key}`, 'Content-Type': 'application/json' },

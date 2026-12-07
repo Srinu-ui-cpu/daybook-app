@@ -11,9 +11,11 @@
     "test:auth": "node scripts/verify-auth.mjs",
     "test:features": "node scripts/verify-features.mjs",
     "test:private": "node scripts/verify-private-features.mjs",
-    "test:backup": "node scripts/verify-backup.mjs"
+    "test:backup": "node scripts/verify-backup.mjs",
+    "test:browser": "node scripts/verify-browser-features.mjs"
   },
   "dependencies": {
+    "@huggingface/transformers": "^3.8.1",
     "date-fns": "^3.6.0",
     "hash-wasm": "^4.13.0",
     "jszip": "^3.10.2",

@@ -1,18 +1,30 @@
-export function localSettings() {
-  return { token: sessionStorage.getItem('daybook:local-token') || '', url: 'http://127.0.0.1:8765' };
-}
-export async function localRequest(path: string, body: unknown) {
-  const settings = localSettings();
-  if (!settings.token) throw new Error('Start the local helper and paste its connection token in Notebook. It is required for private local transcription and link imports.');
-  let response: Response;
-  try { response = await fetch(`${settings.url}${path}`, { method: 'POST', headers: { Authorization: `Bearer ${settings.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(30 * 60_000) }); }
-  catch { throw new Error('Cannot reach the local helper. Start it on this computer and allow browser local-network access.'); }
+import type { Account } from './model';
+import { accessToken } from './drive';
+import { browserInference, browserTranscribe } from './browser-ai';
+
+export const localTranscribe = browserTranscribe;
+export async function localRequest(path: string, body: Record<string, unknown>, account?: Account): Promise<any> {
+  if (path === '/rank') return browserInference('rank', body);
+  if (!account) throw new Error('Connect Google Drive before importing links.');
+  const response = await fetch('/api/sources', { method: 'POST', headers: { Authorization: `Bearer ${await accessToken(account)}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, action: path.slice(1) }), signal: AbortSignal.timeout(240_000) });
   const data = await response.json();
-  if (!response.ok) throw new Error(data.error || 'Local processing failed.');
+  if (!response.ok) throw new Error(data.error || 'Source import failed.');
   return data;
 }
-export async function localTranscribe(file: File, translate = false): Promise<string> {
-  if (file.size > 80_000_000) throw new Error('For recordings over 80 MB, import a public link or split the audio to keep memory use low.');
-  const base64 = await new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(',')[1]); reader.onerror = reject; reader.readAsDataURL(file); });
-  return (await localRequest('/transcribe', { audio: base64, name: file.name, translate })).text;
+export async function sourceAudio(ticket: string, account: Account): Promise<File> {
+  const parts: Blob[] = [];
+  let loaded = 0;
+  let total = 1;
+  let mime = 'audio/webm';
+  while (loaded < total) {
+    const response = await fetch('/api/sources', { method: 'POST', headers: { Authorization: `Bearer ${await accessToken(account)}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'audio', ticket, offset: loaded }), signal: AbortSignal.timeout(120_000) });
+    if (!response.ok) { const data = await response.json(); throw new Error(data.error || 'Audio download failed.'); }
+    total = Number(response.headers.get('X-Daybook-Total'));
+    if (!total || total > 40_000_000) throw new Error('This audio exceeds the 40 MB browser processing limit. Upload a shorter recording or transcript.');
+    const blob = await response.blob();
+    if (!blob.size) throw new Error('Audio download ended unexpectedly.');
+    mime = response.headers.get('Content-Type') || mime;
+    loaded += blob.size; parts.push(blob);
+  }
+  return new File(parts, mime.includes('mp4') ? 'source.m4a' : 'source.webm', { type: mime });
 }

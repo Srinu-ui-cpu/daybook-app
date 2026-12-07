@@ -143,7 +143,7 @@ export async function connectGoogle(hint?: string): Promise<Account> {
   };
 }
 
-async function accessToken(account: Account): Promise<string> {
+export async function accessToken(account: Account): Promise<string> {
   if (account.serverManaged) {
     const cached = serverTokens.get(account.id);
     if (cached && cached.expiresAt - Date.now() > 2 * 60_000) return cached.token;

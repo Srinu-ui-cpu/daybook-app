@@ -1,0 +1,5 @@
+local-helper/
+output/
+.playwright-cli/
+playwright.local.json
+scripts/

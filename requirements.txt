@@ -1,0 +1,4 @@
+yt-dlp[default]>=2026.3.3
+beautifulsoup4>=4.12,<5
+urllib3>=2.3,<3
+certifi>=2025.1
