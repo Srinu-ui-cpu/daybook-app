@@ -20,6 +20,7 @@ async (page) => {
   await page.route('https://api.groq.com/**', async route => { requests.push(route.request().postData()); return route.fulfill({ json: { choices: [{ message: { content: 'Take a small walk. Evidence: Morning reflection [1].' } }] } }); });
   await page.addInitScript(() => sessionStorage.setItem('daybook:provider', JSON.stringify({ provider: 'groq', key: 'gsk_test', model: 'llama-3.3-70b-versatile' })));
   await page.reload();
+  await page.locator('.rail-footer').getByText('test@example.com', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Diary', exact: true }).click();
   await page.getByRole('button', { name: /Morning reflection/ }).first().waitFor();
   if (await page.locator('.day-note-grid .note-tile').count() !== 2) throw new Error('Daily note grid missing entries');

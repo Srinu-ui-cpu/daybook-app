@@ -15,6 +15,7 @@ async (page) => {
   if (await page.getByLabel('AI provider').inputValue() !== 'custom') throw new Error('Custom key prefix changed provider');
   await page.evaluate(() => sessionStorage.clear());
   await page.reload();
+  await page.locator('.rail-footer').getByText('test@example.com', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   if (await page.getByLabel('Paste API key', { exact: true }).inputValue() !== 'sk_custom_saved_test') throw new Error('Key was not persisted');
   if (await page.getByLabel('AI provider').inputValue() !== 'custom') throw new Error('Custom provider was not persisted');
@@ -43,5 +44,14 @@ async (page) => {
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page.getByRole('button', { name: 'Remove all saved keys', exact: true }).click();
   if (await page.getByLabel('Paste API key', { exact: true }).inputValue()) throw new Error('Key removal failed');
+  await page.getByRole('button', { name: 'Diary', exact: true }).click();
+  await page.route(/https:\/\/www.googleapis.com\/drive\/v3\/files\/mock-[^?]+\?alt=media/, route => route.fulfill({ body: '<p>Sandbox preview test</p><script>parent.localStorage.setItem("preview-canary", "unsafe")</script>', contentType: 'text/html' }));
+  await page.evaluate(() => localStorage.setItem('preview-canary', 'safe'));
+  await page.locator('input[type=file][multiple]').setInputFiles({ name: 'untrusted.html', mimeType: 'text/html', buffer: Buffer.from('<p>Sandbox preview test</p><script>parent.localStorage.setItem("preview-canary", "unsafe")</script>') });
+  await page.getByRole('button', { name: /untrusted.html/ }).first().click();
+  await page.frameLocator('iframe[title="untrusted.html"]').getByText('Sandbox preview test', { exact: true }).waitFor();
+  if (await page.locator('iframe[title="untrusted.html"]').getAttribute('sandbox') !== '') throw new Error('Preview is not sandboxed');
+  if (await page.evaluate(() => localStorage.getItem('preview-canary')) !== 'safe') throw new Error('Preview could access saved credentials');
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
   console.log('Hosted UI checks passed: custom provider, saved BYOK after cleared session, correct provider requests, token-free browser tools and playlist pagination.');
 }
